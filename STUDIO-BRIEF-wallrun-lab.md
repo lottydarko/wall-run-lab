@@ -1,5 +1,17 @@
 # STUDIO BRIEF — WALL-RUN LAB: THE WALL RUNNER SIMULATOR (for Google AI Studio)
 
+## STRIP-DOWN DIRECTIVE (Lotty, Nov 27, 2026 — supersedes everything below where they conflict)
+The full engine tree is too heavy — the app is having a hard time loading. **Strip the app down to its core elements. Delete all the extras.** What stays, and ONLY what stays:
+- **The gun** (the player's weapon in first person)
+- **The hands** (the kit first-person hands)
+- **The wall-running mechanism** (plus the minimal test walls/course it needs)
+Everything else goes — city, traffic, pedestrians, zombies, radio, crime, all of it. This lab is a movement instrument, nothing more.
+**THE LEGS (Lotty):** when running on the wall the legs sit too far FORWARD and it looks awkward. Bring them back to a **realistic balance that plays good to the camera** — the body hangs off the wall naturally, legs trailing under the run, not kicked out in front of it.
+**THE 4-SECOND LAW (Lotty):** a wall run lasts **about 4 seconds**, then it ENDS. At the end the player chooses:
+- **JUMP** — leap off and carry the momentum onto ANOTHER wall (chaining), or
+- **NOTHING** — do nothing and he **falls into a SLIDE down the wall**.
+**THE SLIDE (Lotty):** the slide is escapable — he can get out of it — and if he **jumps off the wall before the slide ends, the jump BOUNCES EVEN HIGHER** (the slide converts downward speed into a bigger leap). Slide → jump is a power move, not a rescue.
+
 ## The simulation (read this first)
 A runner's playground above Kaluga: a course of building faces built to be run on. The player hits a wall at speed and keeps going — sideways along glass and concrete, hands slapping for balance, weapon still in hand — then pushes off clean and lands running. This lab exists to HONE THE CONTROLS: the mount, the run, the dismount, tuned until they feel inevitable. Every weapon class rides the wall, including bare hands.
 

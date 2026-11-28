@@ -13,6 +13,8 @@ Everything else goes — city, traffic, pedestrians, zombies, radio, crime, all 
 - **NOTHING** — do nothing and he **falls into a SLIDE down the wall**.
 **THE SLIDE (Lotty):** the slide is escapable — he can get out of it — and if he **jumps off the wall before the slide ends, the jump BOUNCES EVEN HIGHER** (the slide converts downward speed into a bigger leap). Slide → jump is a power move, not a rescue.
 **THE INPUT IS SIMPLE (Lotty):** all you do is **jump onto a wall while sprinting** — sprint is **LS down on an Xbox controller**, or **Shift** on keyboard. No extra buttons, no mode switch: jump + sprint + wall = run.
+**PUNCH-UP — SHOES (Lotty, Nov 27, 2026):** the shoes get a graphics pass — real materials and detail (stitched panels, sole tread, laces, scuff/wear), lit properly, so the moments they enter the frame (bottom right, steep down-look) read as real footwear, not low-poly blocks.
+**PUNCH-UP — GRABBING + WALL COLLISION PHYSICS (Lotty, Nov 27, 2026):** hands and body must truly MEET the wall — palm/finger contact deforms to the surface (no hovering, no clipping through), grip reads as weight-bearing during grabs and the unarmed slide-hold, and wall collision is solid and precise: clean mount contact, no bounce-off or pass-through at speed, body settles against the face with believable friction through the run and the slide.
 **UNARMED HANDS (Lotty):** when running (on the wall) UNARMED, show the hands **just a bit** in frame — a hint of them working, not a full arms showcase. And during the **wall slide, if unarmed, ONE ARM HOLDS ON TO THE WALL for stability** — palm/fingers pressed to the surface, braking and steadying the slide, while the body hangs off it.
 
 ## The simulation (read this first)

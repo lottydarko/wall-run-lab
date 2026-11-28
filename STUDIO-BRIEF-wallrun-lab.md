@@ -7,6 +7,7 @@ The full engine tree is too heavy — the app is having a hard time loading. **S
 - **The wall-running mechanism** (plus the minimal test walls/course it needs)
 Everything else goes — city, traffic, pedestrians, zombies, radio, crime, all of it. This lab is a movement instrument, nothing more.
 **THE LEGS (Lotty):** when running on the wall the legs sit too far FORWARD and it looks awkward. Bring them back to a **realistic balance that plays good to the camera** — the body hangs off the wall naturally, legs trailing under the run, not kicked out in front of it.
+**LEG VISIBILITY LAW (Lotty, Nov 27, 2026 — supersedes the framing above):** we don't need to see the legs at all in a normal wall run. The legs stay OUT of frame unless the player looks REALLY far down; only on a steep down-look should they enter the frame at all — and then only **barely, at the bottom right of the frame**, positioned **almost / a little BEHIND the player** (the body and legs trail behind-below the camera, never planted out in front of it). If the legs are readable in a level or slight-down view, they are too far forward — pull them back until they disappear from normal view.
 **THE 4-SECOND LAW (Lotty):** a wall run lasts **about 4 seconds**, then it ENDS. At the end the player chooses:
 - **JUMP** — leap off and carry the momentum onto ANOTHER wall (chaining), or
 - **NOTHING** — do nothing and he **falls into a SLIDE down the wall**.

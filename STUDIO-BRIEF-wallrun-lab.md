@@ -11,6 +11,8 @@ Everything else goes — city, traffic, pedestrians, zombies, radio, crime, all 
 - **JUMP** — leap off and carry the momentum onto ANOTHER wall (chaining), or
 - **NOTHING** — do nothing and he **falls into a SLIDE down the wall**.
 **THE SLIDE (Lotty):** the slide is escapable — he can get out of it — and if he **jumps off the wall before the slide ends, the jump BOUNCES EVEN HIGHER** (the slide converts downward speed into a bigger leap). Slide → jump is a power move, not a rescue.
+**THE INPUT IS SIMPLE (Lotty):** all you do is **jump onto a wall while sprinting** — sprint is **LS down on an Xbox controller**, or **Shift** on keyboard. No extra buttons, no mode switch: jump + sprint + wall = run.
+**UNARMED HANDS (Lotty):** when running (on the wall) UNARMED, show the hands **just a bit** in frame — a hint of them working, not a full arms showcase. And during the **wall slide, if unarmed, ONE ARM HOLDS ON TO THE WALL for stability** — palm/fingers pressed to the surface, braking and steadying the slide, while the body hangs off it.
 
 ## The simulation (read this first)
 A runner's playground above Kaluga: a course of building faces built to be run on. The player hits a wall at speed and keeps going — sideways along glass and concrete, hands slapping for balance, weapon still in hand — then pushes off clean and lands running. This lab exists to HONE THE CONTROLS: the mount, the run, the dismount, tuned until they feel inevitable. Every weapon class rides the wall, including bare hands.

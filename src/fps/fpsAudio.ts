@@ -200,6 +200,30 @@ export class FpsAudioSynth {
         this.playTone(95, 52, 0.16, 'sine', 0.16);
         this.playFilteredNoise(0.16, 'bandpass', 1650, 0.9, 0.11);
         break;
+      case 'ledge_grab':
+        // Two-handed leather glove thump & palm catch against concrete/steel lip
+        this.stopWallSlideLoop();
+        this.playTone(145, 54, 0.10, 'sine', 0.16);
+        this.playFilteredNoise(0.085, 'bandpass', 1100, 1.0, 0.13);
+        break;
+      case 'ledge_climb':
+        // Jacket rustle + boot heave up onto rooftop
+        this.playFilteredNoise(0.22, 'bandpass', 780, 0.95, 0.11);
+        this.playTone(115, 190, 0.14, 'triangle', 0.085);
+        break;
+      case 'ledge_drop':
+        this.playFilteredNoise(0.08, 'highpass', 950, 0.9, 0.06);
+        break;
+      case 'arm_climb_rung':
+        // Crisp gloved palm & metal/concrete handhold catch during hand-over-hand climb
+        this.playTone(170, 74, 0.055, 'triangle', 0.095 * ev.intensity);
+        this.playFilteredNoise(0.048, 'bandpass', 1550, 1.3, 0.075 * ev.intensity);
+        break;
+      case 'wall_run_up':
+        // Energetic vertical kick-off scramble onto wall face
+        this.playTone(135, 240, 0.11, 'triangle', 0.11 * ev.intensity);
+        this.playFilteredNoise(0.085, 'bandpass', 1200, 1.0, 0.09 * ev.intensity);
+        break;
       case 'jump':
         this.playTone(125, 210, 0.1, 'sine', 0.08 * ev.intensity);
         this.playFilteredNoise(0.08, 'highpass', 900, 0.8, 0.05);

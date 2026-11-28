@@ -43,7 +43,11 @@ import type {
   WallMaterialKind,
   WallRunCourseSpec,
 } from '../lab/courseData';
-import { resolveCourseCollision } from '../lab/wallRunPhysics';
+import {
+  detectLedgeGrabCandidate,
+  integrateAndResolveCourseCollision,
+  type ClimbCandidate,
+} from '../lab/wallRunPhysics';
 
 export {
   DEFAULT_PLAYER_CONFIG,
@@ -67,7 +71,16 @@ export type PlayerWeaponId =
   | 'flashlight'
   | 'unarmed';
 
-export type ParkourState = 'ground' | 'air' | 'slide' | 'wallRun' | 'wallSlide';
+export type ParkourState =
+  | 'ground'
+  | 'air'
+  | 'slide'
+  | 'wallRun'
+  | 'wallRunUp'
+  | 'wallSlide'
+  | 'ledgeHang'
+  | 'ledgeClimb'
+  | 'armClimb';
 
 export const WEAPON_LABELS: Record<PlayerWeaponId, string> = {
   pistol9mm: '9mm Tactical Pistol',
@@ -185,7 +198,19 @@ function getWeaponHolsterZone(id: PlayerWeaponId): WeaponHolsterZone {
 const _vecA = new THREE.Vector3();
 const _vecB = new THREE.Vector3();
 const _vecC = new THREE.Vector3();
+const _vecD = new THREE.Vector3();
+const _vecE = new THREE.Vector3();
+const _vecF = new THREE.Vector3();
+const _vecG = new THREE.Vector3();
+const _posLTarget = new THREE.Vector3();
+const _posRTarget = new THREE.Vector3();
 const _quatB = new THREE.Quaternion();
+const _quatC = new THREE.Quaternion();
+const _quatD = new THREE.Quaternion();
+const _quatLTarget = new THREE.Quaternion();
+const _quatRTarget = new THREE.Quaternion();
+const _matA = new THREE.Matrix4();
+const _matB = new THREE.Matrix4();
 const _eulerA = new THREE.Euler(0, 0, 0, 'YXZ');
 const _hitNormal = new THREE.Vector3(0, 1, 0);
 
@@ -284,6 +309,16 @@ export class PlayerKit {
   private slideLeanSign = -1;
   private sprintBlend = 0;
   private airSprintActive = false;
+  private jumpLoadTimer = -1;
+  private jumpLoadFromSlide = false;
+  private jumpLoadSrc: PlayerInputSource = 'kbm';
+  private jumpLoadCamDip = 0;
+  private jumpLoadCamPitch = 0;
+  private jumpLoadBlend = 0;
+  private wallJumpLoadTimer = -1;
+  private wallJumpLoadMode: 'none' | 'wallRun' | 'armClimb' = 'none';
+  private wallJumpLoadSrc: PlayerInputSource = 'kbm';
+  private airFallTimer = 0;
   private legsYaw = 0;
   private dynamicFovBonus = 0;
   private shotFovKick = 0;
@@ -291,8 +326,8 @@ export class PlayerKit {
   private blurVelX = 0;
   private blurVelY = 0;
 
-  // Wall-Run & Wall-Slide state (Lotty's 4-Second Law + Power Bounce)
-  private wallMode: 'none' | 'wallRun' | 'wallSlide' = 'none';
+  // Wall-Run, Wall Run-Up & Wall-Slide state (Lotty's 4-Second Law + Power Bounce)
+  private wallMode: 'none' | 'wallRun' | 'wallRunUp' | 'wallSlide' = 'none';
   private wallSide: -1 | 0 | 1 = 0;
   private wallFaceId = '';
   private wallNormalX = 0;
@@ -304,15 +339,61 @@ export class PlayerKit {
   private wallRunSpeed = 0;
   private wallSlideTimer = 0;
   private wallRunBlend = 0;
+  private wallRunUpBlend = 0;
   private wallSlideBlend = 0;
   private wallCamRoll = 0;
   private wallContactPulse = 0;
   private wallStepAccum = 0;
   private wallParticleAccum = 0;
   private wallPullAwayTimer = 0;
+  private wallSlideHeldCrouchEntry = false;
   private lastDismountFaceId = '';
   private sameWallCooldown = 0;
   private lastBounceUpVel = 0;
+  private wallSurfaceDistM = 0.44;
+  private wallBoxTop = 0;
+  private wallIsClimbable = false;
+
+  // Ledge Grab, Mantle Climb & Arm-Climb state
+  private ledgeState: 'none' | 'hang' | 'climb' | 'armClimb' = 'none';
+  private ledgeSavedWeaponId: PlayerWeaponId = 'pistol9mm';
+  private ledgeHangTimer = 0;
+  private ledgeClimbTimer = 0;
+  private ledgeClimbDuration = 1.08;
+  private ledgeCooldown = 0;
+  private ledgeBlend = 0;
+  private ledgeHangPos = new THREE.Vector3();
+  private ledgeStandPos = new THREE.Vector3();
+  private ledgeStartPos = new THREE.Vector3();
+  private ledgeNormalX = 0;
+  private ledgeNormalZ = 1;
+  private ledgeContactX = 0;
+  private ledgeContactZ = 0;
+  private ledgeBoxTop = 0;
+
+  // Hand-over-hand 4-beat Arm Climb state
+  private armClimbBlend = 0;
+  private armClimbPhase = 0;
+  private armClimbStep = 0;
+  private armClimbBaseStep = 0;
+  private armClimbTime = 0;
+  private armClimbEntryErrY = 0;
+  private armClimbCamRoll = 0;
+  private armClimbCamDip = 0;
+  private armClimbCamPitch = 0;
+  private armClimbStepRung = 0;
+  private armClimbDir = 0;
+  private armClimbBoxId = '';
+  private armClimbFaceId = '';
+  private armClimbLastFaceId = '';
+  private armClimbCooldown = 0;
+  private armClimbSameFaceCooldown = 0;
+  private armClimbTangentX = 1;
+  private armClimbTangentZ = 0;
+  private armClimbContactX = 0;
+  private armClimbContactZ = 0;
+  private armClimbBoxBot = 0;
+  private activeClimbCandidate: ClimbCandidate | null = null;
 
   // Checkpoint tracking
   private activeCheckpointIndex = 0;
@@ -599,6 +680,38 @@ export class PlayerKit {
     this.isCrouching = false;
     this.gpSprintLatched = false;
     this.airSprintActive = false;
+    this.jumpLoadTimer = -1;
+    this.wallJumpLoadTimer = -1;
+    this.wallJumpLoadMode = 'none';
+    this.jumpLoadCamDip = 0;
+    this.jumpLoadCamPitch = 0;
+    this.jumpLoadBlend = 0;
+    this.airFallTimer = 0;
+    this.wallSlideHeldCrouchEntry = false;
+    if (this.ledgeState !== 'none') {
+      this.ledgeState = 'none';
+      this.restoreWeaponAfterLedge(true);
+    }
+    this.ledgeBlend = 0;
+    this.ledgeCooldown = 0;
+    this.wallRunUpBlend = 0;
+    this.armClimbBlend = 0;
+    this.armClimbPhase = 0;
+    this.armClimbStep = 0;
+    this.armClimbBaseStep = 0;
+    this.armClimbTime = 0;
+    this.armClimbEntryErrY = 0;
+    this.armClimbCamRoll = 0;
+    this.armClimbCamDip = 0;
+    this.armClimbCamPitch = 0;
+    this.armClimbStepRung = 0;
+    this.armClimbDir = 0;
+    this.armClimbBoxId = '';
+    this.armClimbFaceId = '';
+    this.armClimbLastFaceId = '';
+    this.armClimbCooldown = 0;
+    this.armClimbSameFaceCooldown = 0;
+    this.activeClimbCandidate = null;
     this.exitWallMode('none');
   }
 
@@ -620,15 +733,23 @@ export class PlayerKit {
 
   public getState(): PlayerKitState {
     const parkourState: ParkourState =
-      this.wallMode === 'wallRun'
-        ? 'wallRun'
-        : this.wallMode === 'wallSlide'
-          ? 'wallSlide'
-          : this.isSliding
-            ? 'slide'
-            : this.isGrounded
-              ? 'ground'
-              : 'air';
+      this.ledgeState === 'hang'
+        ? 'ledgeHang'
+        : this.ledgeState === 'climb'
+          ? 'ledgeClimb'
+          : this.ledgeState === 'armClimb'
+            ? 'armClimb'
+            : this.wallMode === 'wallRun'
+              ? 'wallRun'
+              : this.wallMode === 'wallRunUp'
+                ? 'wallRunUp'
+                : this.wallMode === 'wallSlide'
+                  ? 'wallSlide'
+                  : this.isSliding
+                    ? 'slide'
+                    : this.isGrounded
+                      ? 'ground'
+                      : 'air';
 
     return {
       weaponId: this.activeWeaponId,
@@ -665,7 +786,8 @@ export class PlayerKit {
       speedBlur: THREE.MathUtils.clamp(
         this.slideBlend * 0.85 +
           this.sprintBlend * 0.25 +
-          this.wallRunBlend * 0.48,
+          this.wallRunBlend * 0.48 +
+          this.wallRunUpBlend * 0.35,
         0,
         1,
       ),
@@ -711,7 +833,7 @@ export class PlayerKit {
     source: PlayerInputSource = this.lastInputSource,
   ) {
     this.lastInputSource = source;
-    if (this.quickMeleeActive) return;
+    if (this.quickMeleeActive || this.ledgeState !== 'none') return;
     const current = this.pendingWeaponId ?? this.activeWeaponId;
     const next: PlayerWeaponId =
       target ??
@@ -737,7 +859,7 @@ export class PlayerKit {
 
   public triggerQuickMelee(source: PlayerInputSource = this.lastInputSource) {
     this.lastInputSource = source;
-    if (this.quickMeleeActive || this.pendingWeaponId) return;
+    if (this.quickMeleeActive || this.pendingWeaponId || this.ledgeState !== 'none') return;
     if (this.activeWeaponId === 'sword') {
       this.fireShot(source);
       return;
@@ -758,7 +880,7 @@ export class PlayerKit {
 
   public triggerReload(source: PlayerInputSource = this.lastInputSource) {
     this.lastInputSource = source;
-    if (this.isReloading || this.pendingWeaponId || this.quickMeleeActive) return;
+    if (this.isReloading || this.pendingWeaponId || this.quickMeleeActive || this.ledgeState !== 'none') return;
     if (this.activeWeaponId === 'unarmed') return;
     if (
       this.activeWeaponId !== 'sword' &&
@@ -798,7 +920,7 @@ export class PlayerKit {
 
   public fireShot(source: PlayerInputSource = this.lastInputSource) {
     this.lastInputSource = source;
-    if (this.pendingWeaponId || this.quickMeleeActive) return;
+    if (this.pendingWeaponId || this.quickMeleeActive || this.ledgeState !== 'none') return;
     if (this.activeWeaponId === 'unarmed') return;
 
     if (this.activeWeaponId === 'flashlight') {
@@ -1168,6 +1290,42 @@ export class PlayerKit {
     this.wallRunTimer = 0;
     this.wallSlideTimer = 0;
     this.wallPullAwayTimer = 0;
+    this.wallSlideHeldCrouchEntry = false;
+  }
+
+  private stowWeaponForLedge() {
+    const held = this.pendingWeaponId ?? this.activeWeaponId;
+    this.ledgeSavedWeaponId = held;
+    this.pendingWeaponId = null;
+    this.swapTimer = 0;
+    this.isReloading = false;
+    this.reloadTime = 0;
+    this.shotgunPumpTimer = -1;
+    this.swordSwingActive = false;
+    this.swordComboQueued = false;
+    this.quickMeleeActive = false;
+    this.adsToggled = false;
+    this.lmbHeld = false;
+    this.rtHeld = false;
+    if (this.activeWeaponId !== 'unarmed') {
+      this.activeWeaponId = 'unarmed';
+      this.applyVisibleWeaponRig('unarmed');
+      this.emitSoundEvent('weapon_lower', this.lastInputSource);
+    }
+  }
+
+  private restoreWeaponAfterLedge(instant = false) {
+    const target = this.ledgeSavedWeaponId;
+    if (!target || target === 'unarmed') return;
+    this.activeWeaponId = target;
+    this.applyVisibleWeaponRig(target);
+    this.slidePos = target === 'pistol9mm' && this.ammo === 0 ? 0.068 : 0;
+    if (!instant) {
+      const toBig = getWeaponHolsterZone(target) === 'back';
+      this.swapDuration = toBig ? 0.56 : 0.42;
+      this.swapTimer = this.swapDuration * 0.49;
+      this.emitSoundEvent('weapon_raise', this.lastInputSource);
+    }
   }
 
   public update(rawDt: number) {
@@ -1216,6 +1374,15 @@ export class PlayerKit {
     if (this.slideCooldown > 0) this.slideCooldown = Math.max(0, this.slideCooldown - dt);
     if (this.sameWallCooldown > 0) {
       this.sameWallCooldown = Math.max(0, this.sameWallCooldown - dt);
+    }
+    if (this.ledgeCooldown > 0) {
+      this.ledgeCooldown = Math.max(0, this.ledgeCooldown - dt);
+    }
+    if (this.armClimbCooldown > 0) {
+      this.armClimbCooldown = Math.max(0, this.armClimbCooldown - dt);
+    }
+    if (this.armClimbSameFaceCooldown > 0) {
+      this.armClimbSameFaceCooldown = Math.max(0, this.armClimbSameFaceCooldown - dt);
     }
     if (this.wallContactPulse > 0) {
       this.wallContactPulse = Math.max(0, this.wallContactPulse - dt * 3.5);
@@ -1279,23 +1446,119 @@ export class PlayerKit {
       startGroundSlide(horizSpeed, this.gpCrouch ? 'gamepad' : 'kbm');
     }
 
-    if (jumpJustPressed) {
-      const jumpSrc: PlayerInputSource = this.gpJump ? 'gamepad' : 'kbm';
+    const executeGroundJumpLaunch = (fromSlide: boolean, src: PlayerInputSource) => {
+      const lateralSign = Math.abs(moveRight) > 0.35 && !fromSlide ? Math.sign(moveRight) : 0;
+      const springSprint = isSprinting || this.sprintBlend > 0.3 || this.gpSprintLatched;
+      if (fromSlide) {
+        this.isSliding = false;
+        this.isCrouching = false;
+        this.slideCooldown = sl.cooldown;
+        const hopSpeed = THREE.MathUtils.clamp(
+          this.slideSpeed * sl.hopSpeedRetention + 1.0,
+          mv.sprintSpeed * 1.18,
+          sl.maxSpeed * 1.04,
+        );
+        this.moveVel.x = this.slideDir.x * hopSpeed;
+        this.moveVel.z = this.slideDir.z * hopSpeed;
+      } else {
+        if (springSprint && Math.abs(moveFwd) + Math.abs(moveRight) > 0.1) {
+          // Superhero forward/directional velocity surge off ground spring
+          _vecC.set(0, 0, 0).addScaledVector(_vecA, moveFwd).addScaledVector(_vecB, moveRight);
+          if (_vecC.lengthSq() > 0.001) {
+            _vecC.normalize();
+            this.moveVel.x += _vecC.x * 2.4;
+            this.moveVel.z += _vecC.z * 2.4;
+          }
+        }
+        if (lateralSign !== 0) {
+          // Extra sideways lateral burst across wide gaps
+          this.moveVel.x += _vecB.x * lateralSign * 3.1;
+          this.moveVel.z += _vecB.z * lateralSign * 3.1;
+        }
+      }
+      if (fromSlide || springSprint || lateralSign !== 0) {
+        this.airSprintActive = true;
+      }
+      this.isGrounded = false;
+      this.airFallTimer = 0;
+      this.jumpLoadTimer = -1;
+      this.verticalVel = fromSlide
+        ? sl.hopJumpVelocity
+        : lateralSign !== 0
+          ? mv.jumpVelocity * 1.07
+          : mv.jumpVelocity;
+      this.cameraPitchKick += fromSlide ? 0.022 : 0.026;
+      if (lateralSign !== 0) {
+        this.cameraRollKickVel -= lateralSign * 1.25;
+      }
+      this.shotFovKick = Math.min(4.8, this.shotFovKick + (lateralSign !== 0 ? 2.4 : 2.1));
+      this.emitSoundEvent('jump', src, fromSlide ? 1.0 : 0.9);
+    };
 
-      if (this.wallMode === 'wallRun') {
-        // WALL-RUN LEAP -> preserve tangent momentum + outward + upward kick for chaining!
+    const executeWallJumpLaunch = (
+      mode: 'wallRun' | 'armClimb',
+      src: PlayerInputSource,
+    ) => {
+      this.wallJumpLoadTimer = -1;
+      this.wallJumpLoadMode = 'none';
+      if (mode === 'wallRun' && this.wallMode === 'wallRun') {
+        // WALL-RUN LATERAL SPRING LEAP -> momentary coil fires powerful outward + upward cross-gap surge!
         const boostSpeed = Math.max(this.wallRunSpeed, mv.sprintSpeed) + wr.leapForwardBoost;
         this.moveVel.x =
           this.wallTangentX * boostSpeed + this.wallNormalX * wr.leapOutwardSpeed;
         this.moveVel.z =
           this.wallTangentZ * boostSpeed + this.wallNormalZ * wr.leapOutwardSpeed;
         this.verticalVel = wr.leapUpVelocity;
+        this.airFallTimer = 0;
+        this.airSprintActive = true;
         this.isGrounded = false;
-        this.cameraPitchKick -= 0.012;
-        this.cameraRollKickVel -= this.wallSide * 1.8;
+        this.cameraPitchKick += 0.024;
+        this.cameraRollKickVel -= this.wallSide * 2.1;
+        this.shotFovKick = Math.min(4.6, this.shotFovKick + 2.4);
         this.wallContactPulse = 1.0;
         this.exitWallMode('dismount');
-        this.emitSoundEvent('wall_leap', jumpSrc, 1.0);
+        this.emitSoundEvent('wall_leap', src, 1.0);
+      } else if (mode === 'armClimb' && this.ledgeState === 'armClimb') {
+        // Powered spring jump off arm-climb wall (twin-wall lateral/back across gap)
+        const awayLook = _vecA.x * this.ledgeNormalX + _vecA.z * this.ledgeNormalZ;
+        const kickSpeed = wr.runUpKickBackSpeed + 2.8;
+        const kickX =
+          awayLook > 0.15
+            ? _vecA.x * kickSpeed + this.ledgeNormalX * 3.1
+            : this.ledgeNormalX * (wr.leapOutwardSpeed * 0.88) + _vecA.x * 1.5;
+        const kickZ =
+          awayLook > 0.15
+            ? _vecA.z * kickSpeed + this.ledgeNormalZ * 3.1
+            : this.ledgeNormalZ * (wr.leapOutwardSpeed * 0.88) + _vecA.z * 1.5;
+        this.moveVel.set(kickX, 0, kickZ);
+        this.verticalVel = wr.leapUpVelocity * 1.08;
+        this.airFallTimer = 0;
+        this.airSprintActive = true;
+        this.isGrounded = false;
+        this.ledgeState = 'none';
+        this.armClimbLastFaceId = this.armClimbFaceId;
+        this.armClimbSameFaceCooldown = 0.34;
+        this.armClimbCooldown = 0.16;
+        this.ledgeCooldown = 0.18;
+        this.cameraPitchKick += 0.024;
+        this.shotFovKick = Math.min(4.6, this.shotFovKick + 2.2);
+        this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.18);
+        this.restoreWeaponAfterLedge(false);
+        this.emitSoundEvent('wall_leap', src, 1.0);
+      }
+    };
+
+    if (jumpJustPressed) {
+      const jumpSrc: PlayerInputSource = this.gpJump ? 'gamepad' : 'kbm';
+
+      if (this.wallMode === 'wallRun') {
+        if (this.wallJumpLoadTimer < 0 && wr.leapLoadDuration > 0.01) {
+          this.wallJumpLoadTimer = 0;
+          this.wallJumpLoadMode = 'wallRun';
+          this.wallJumpLoadSrc = jumpSrc;
+        } else {
+          executeWallJumpLaunch('wallRun', jumpSrc);
+        }
       } else if (this.wallMode === 'wallSlide') {
         // WALL SLIDE -> POWER BOUNCE! Converts downward slide momentum into EVEN HIGHER leap!
         const downSpeed = Math.max(0, -this.verticalVel);
@@ -1310,41 +1573,440 @@ export class PlayerKit {
           this.wallTangentZ * launchFwd +
           this.wallNormalZ * wr.slideBounceOutwardSpeed;
         this.verticalVel = bounceUp;
+        this.airFallTimer = 0;
+        this.airSprintActive = true;
         this.isGrounded = false;
-        this.cameraPitchKick -= 0.022;
+        this.cameraPitchKick += 0.02;
         this.cameraRollKickVel -= this.wallSide * 2.4;
         this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.3);
         this.wallContactPulse = 1.0;
         this.exitWallMode('slideStop');
         this.emitSoundEvent('slide_bounce_jump', jumpSrc, 1.0);
-      } else if (this.isGrounded) {
-        const fromSlide = this.isSliding;
-        if (fromSlide) {
-          this.isSliding = false;
-          this.isCrouching = false;
-          this.slideCooldown = sl.cooldown;
-          const hopSpeed = THREE.MathUtils.clamp(
-            this.slideSpeed * sl.hopSpeedRetention + 0.35,
-            mv.sprintSpeed * 1.1,
-            sl.maxSpeed * 0.96,
-          );
-          this.moveVel.x = this.slideDir.x * hopSpeed;
-          this.moveVel.z = this.slideDir.z * hopSpeed;
-        }
-        if (fromSlide || isSprinting || this.sprintBlend > 0.3 || this.gpSprintLatched) {
-          this.airSprintActive = true;
-        }
+      } else if (this.wallMode === 'wallRunUp') {
+        // Kick back & up off vertical wall run-up
+        this.moveVel.x = this.wallNormalX * wr.runUpKickBackSpeed + _vecA.x * 1.4;
+        this.moveVel.z = this.wallNormalZ * wr.runUpKickBackSpeed + _vecA.z * 1.4;
+        this.verticalVel = wr.leapUpVelocity * 0.94;
+        this.airFallTimer = 0;
         this.isGrounded = false;
-        this.verticalVel = fromSlide ? sl.hopJumpVelocity : mv.jumpVelocity;
-        this.cameraPitchKick -= fromSlide ? 0.014 : 0.008;
-        this.emitSoundEvent('jump', jumpSrc, fromSlide ? 1.0 : 0.75);
+        this.cameraPitchKick -= 0.018;
+        this.wallContactPulse = 1.0;
+        this.exitWallMode('dismount');
+        this.emitSoundEvent('wall_leap', jumpSrc, 0.95);
+      } else if (this.ledgeState === 'armClimb') {
+        if (this.wallJumpLoadTimer < 0 && wr.leapLoadDuration > 0.01) {
+          this.wallJumpLoadTimer = 0;
+          this.wallJumpLoadMode = 'armClimb';
+          this.wallJumpLoadSrc = jumpSrc;
+        } else {
+          executeWallJumpLaunch('armClimb', jumpSrc);
+        }
+      } else if (this.ledgeState !== 'none') {
+        // Jump button handled inside ledge hang/climb block below
+      } else if (this.isGrounded) {
+        if (this.jumpLoadTimer < 0 && mv.jumpLoadDuration > 0.01) {
+          // Begin quick bend-down anticipation load before superhuman jump launch
+          this.jumpLoadTimer = 0;
+          this.jumpLoadFromSlide = this.isSliding;
+          this.jumpLoadSrc = jumpSrc;
+        } else {
+          executeGroundJumpLaunch(this.isSliding, jumpSrc);
+        }
+      }
+    }
+
+    if (this.wallJumpLoadTimer >= 0) {
+      if (
+        (this.wallJumpLoadMode === 'wallRun' && this.wallMode !== 'wallRun') ||
+        (this.wallJumpLoadMode === 'armClimb' && this.ledgeState !== 'armClimb') ||
+        this.wallJumpLoadMode === 'none'
+      ) {
+        this.wallJumpLoadTimer = -1;
+        this.wallJumpLoadMode = 'none';
+      } else {
+        this.wallJumpLoadTimer += dt;
+        if (this.wallJumpLoadTimer >= wr.leapLoadDuration) {
+          executeWallJumpLaunch(this.wallJumpLoadMode, this.wallJumpLoadSrc);
+        }
+      }
+    }
+
+    if (this.jumpLoadTimer >= 0) {
+      if (this.wallMode !== 'none' || this.ledgeState !== 'none') {
+        this.jumpLoadTimer = -1;
+      } else if (!this.isGrounded) {
+        // Player stepped off a ledge while loading jump -> launch cleanly instead of cancelling
+        executeGroundJumpLaunch(this.jumpLoadFromSlide, this.jumpLoadSrc);
+      } else {
+        this.jumpLoadTimer += dt;
+        if (this.jumpLoadTimer >= mv.jumpLoadDuration) {
+          executeGroundJumpLaunch(this.jumpLoadFromSlide, this.jumpLoadSrc);
+        }
       }
     }
 
     // -----------------------------------------------------------------------
     // 2. MOVEMENT VELOCITY INTEGRATION (GROUND / AIR / WALL-RUN / WALL-SLIDE)
     // -----------------------------------------------------------------------
-    if (this.wallMode === 'wallRun') {
+    // -----------------------------------------------------------------------
+    // 2B. LEDGE HANG & AUTOMATIC TOP-GRIP -> ELBOW-HOIST -> FLAT PALM MANTLE
+    // -----------------------------------------------------------------------
+    if (this.ledgeState === 'hang') {
+      this.ledgeHangTimer += dt;
+      this.isGrounded = false;
+      this.isCrouching = false;
+      this.isSliding = false;
+      this.verticalVel = 0;
+      this.moveVel.set(0, 0, 0);
+
+      // Keep feet locked cleanly to hang anchor beneath edge lip
+      this.feetPos.lerp(this.ledgeHangPos, 1 - Math.exp(-20 * dt));
+
+      // Constrain head yaw gently within ±65 deg of facing into the ledge
+      const inwardYaw = Math.atan2(this.ledgeNormalX, this.ledgeNormalZ);
+      let relYaw = this.yaw - inwardYaw;
+      while (relYaw > Math.PI) relYaw -= Math.PI * 2;
+      while (relYaw < -Math.PI) relYaw += Math.PI * 2;
+      if (Math.abs(relYaw) > 1.15) {
+        this.yaw = inwardYaw + Math.sign(relYaw) * 1.15;
+      }
+
+      if (crouchJustPressed || moveFwd < -0.55) {
+        // Explicit drop off ledge before automatic climb-up begins
+        this.ledgeState = 'none';
+        this.ledgeCooldown = 0.42;
+        this.verticalVel = -1.8;
+        this.airFallTimer = 0;
+        this.feetPos.x += this.ledgeNormalX * 0.24;
+        this.feetPos.z += this.ledgeNormalZ * 0.24;
+        this.moveVel.set(this.ledgeNormalX * 1.6, 0, this.ledgeNormalZ * 1.6);
+        this.emitSoundEvent('ledge_drop', moveSource, 0.8);
+        this.restoreWeaponAfterLedge(false);
+      } else if (
+        this.ledgeHangTimer >= 0.14 ||
+        jumpJustPressed ||
+        moveFwd > 0.25
+      ) {
+        // Automatically transition from top-surface grip into 4-beat pull + flat palm mantle
+        this.ledgeState = 'climb';
+        this.ledgeClimbTimer = 0;
+        this.ledgeStartPos.copy(this.feetPos);
+        this.cameraPitchKick += 0.018;
+        this.cameraRollKickVel += 0.55;
+        this.emitSoundEvent('ledge_climb', moveSource, 1.0);
+      }
+    } else if (this.ledgeState === 'climb') {
+      this.ledgeClimbTimer += dt;
+      this.isGrounded = false;
+      this.verticalVel = 0;
+      this.moveVel.set(0, 0, 0);
+
+      // Gently guide pitch down slightly if player was staring upward so flat-planted palms stay in view
+      if (this.pitch > 0.02) {
+        this.pitch = THREE.MathUtils.damp(this.pitch, 0.02, 7.5, dt);
+      }
+
+      const u = THREE.MathUtils.clamp(
+        this.ledgeClimbTimer / this.ledgeClimbDuration,
+        0,
+        1,
+      );
+      // 4-Beat Ledge Climb & Mantle:
+      // 0.00..0.24: REACH & WRAP edge lip (zero phantom upward drift; tiny weight dip as arms load)
+      // 0.24..0.52: PULL torso upward strictly as elbows drive down & back
+      // 0.52..0.82: MANTLE — palms plant FLAT on top of ledge, elbows press down & lock out, chest & knee come over
+      // 0.82..1.00: STAND UP cleanly onto platform
+      const fullClimbScale = THREE.MathUtils.clamp(
+        (this.ledgeStandPos.y - this.ledgeStartPos.y - 0.55) / 0.95,
+        0,
+        1,
+      );
+      const loadDip =
+        Math.sin(THREE.MathUtils.clamp(u / 0.24, 0, 1) * Math.PI) *
+        -0.026 *
+        fullClimbScale;
+      const pullRise = THREE.MathUtils.smoothstep(u, 0.22, 0.54) * 0.54;
+      const mantlePressRise = THREE.MathUtils.smoothstep(u, 0.54, 0.84) * 0.46;
+      const riseU = pullRise + mantlePressRise;
+      // Delay inward step slightly until chest clears and palms press flat on top
+      const stepU = THREE.MathUtils.smoothstep(u, 0.62, 0.96);
+
+      this.feetPos.x = THREE.MathUtils.lerp(
+        this.ledgeStartPos.x,
+        this.ledgeStandPos.x,
+        stepU,
+      );
+      this.feetPos.z = THREE.MathUtils.lerp(
+        this.ledgeStartPos.z,
+        this.ledgeStandPos.z,
+        stepU,
+      );
+      this.feetPos.y =
+        THREE.MathUtils.lerp(
+          this.ledgeStartPos.y,
+          this.ledgeStandPos.y,
+          riseU,
+        ) + loadDip;
+
+      if (u >= 1) {
+        this.feetPos.copy(this.ledgeStandPos);
+        this.isGrounded = true;
+        this.verticalVel = 0;
+        this.airFallTimer = 0;
+        this.moveVel.set(0, 0, 0);
+        this.landDipY = -0.05;
+        this.ledgeState = 'none';
+        this.ledgeCooldown = 0.28;
+        this.emitSoundEvent('land', moveSource, 0.45);
+        this.restoreWeaponAfterLedge(false);
+      }
+    } else if (this.ledgeState === 'armClimb') {
+      // ---------------------------------------------------------------------
+      // 2C. 4-BEAT HAND-OVER-HAND ARM CLIMB STATE MACHINE (REACH -> LOAD -> PULL -> PLANT)
+      // Strict Law: ZERO vertical movement without a pulling arm driving it!
+      // ---------------------------------------------------------------------
+      this.isGrounded = false;
+      this.isCrouching = false;
+      this.isSliding = false;
+      this.verticalVel = 0;
+      this.moveVel.set(0, 0, 0);
+      this.armClimbTime += dt;
+      this.armClimbEntryErrY = THREE.MathUtils.damp(this.armClimbEntryErrY, 0, 14, dt);
+
+      const RUNG_STEP = 0.62;
+      const EYE_TO_HOLD = 1.52;
+      const rungYAt = (k: number) =>
+        Math.min(
+          this.ledgeBoxTop - 0.015,
+          this.armClimbBoxBot + 0.75 + Math.max(0, k) * RUNG_STEP,
+        );
+
+      // Compute camera-relative tangent sign so D always traverses right on screen
+      const tanAlign =
+        this.armClimbTangentX * _vecB.x + this.armClimbTangentZ * _vecB.z;
+      const tanSign = tanAlign >= 0 ? 1 : -1;
+      const latDelta = moveRight * tanSign * 2.55 * dt;
+      this.feetPos.x += this.armClimbTangentX * latDelta;
+      this.feetPos.z += this.armClimbTangentZ * latDelta;
+
+      // Advance step strictly by player climbing input — idle = zero vertical motion
+      if (Math.abs(moveFwd) > 0.04) {
+        const prevFloor = Math.floor(this.armClimbStep);
+        this.armClimbStep += moveFwd * 2.05 * dt;
+        const minStep = -this.armClimbBaseStep - 0.18;
+        if (this.armClimbStep < minStep) this.armClimbStep = minStep;
+        const newFloor = Math.floor(this.armClimbStep);
+        if (newFloor !== prevFloor) {
+          this.cameraPitchKick += (moveFwd > 0 ? -1 : 1) * 0.008;
+          this.emitSoundEvent('arm_climb_rung', moveSource, 0.85);
+        }
+      }
+      this.armClimbDir = Math.abs(moveFwd) > 0.04 ? Math.sign(moveFwd) : 0;
+
+      // 4-Beat Cycle inside each step [i, i + 1]:
+      // f = 0.00..0.18 (LOAD): planted arm bends & takes weight -> camera dips & rolls toward loaded side, ZERO rise!
+      // f = 0.18..0.86 (PULL): pulling elbow rows down & back -> body rises ONLY as fast as arm pulls; other hand reaches!
+      // f = 0.86..1.00 (PLANT/SETTLE): reaching hand has planted & wraps next rung -> ZERO vertical drift!
+      const stepAbs = this.armClimbBaseStep + this.armClimbStep;
+      const stepIdx = Math.floor(stepAbs);
+      const frac = stepAbs - stepIdx;
+      const pullSide: -1 | 1 = ((stepIdx % 2) + 2) % 2 === 0 ? 1 : -1;
+
+      const loadBell =
+        frac < 0.18
+          ? Math.sin((frac / 0.18) * Math.PI)
+          : frac > 0.84
+            ? Math.sin(((1 - frac) / 0.16) * Math.PI) * 0.25
+            : 0;
+      const pullFrac =
+        frac <= 0.18
+          ? 0
+          : frac >= 0.86
+            ? 1
+            : THREE.MathUtils.smoothstep(frac, 0.18, 0.86);
+
+      const startFeetY = rungYAt(stepIdx + 1) - EYE_TO_HOLD;
+      const endFeetY = rungYAt(stepIdx + 2) - EYE_TO_HOLD;
+      const maxClimbFeetY = this.ledgeBoxTop - 1.62;
+      this.feetPos.y = Math.min(
+        maxClimbFeetY,
+        THREE.MathUtils.lerp(startFeetY, endFeetY, pullFrac) + this.armClimbEntryErrY,
+      );
+
+      // Sync continuous phase for legs.ts alternating climb stride
+      this.armClimbPhase = (this.armClimbStep + pullFrac * 0.05) * Math.PI;
+      const loadMotionScale = Math.min(1, this.armClimbTime * 5);
+      this.armClimbCamDip = THREE.MathUtils.damp(
+        this.armClimbCamDip,
+        -0.028 * loadBell * loadMotionScale,
+        18,
+        dt,
+      );
+      this.armClimbCamRoll = THREE.MathUtils.damp(
+        this.armClimbCamRoll,
+        -pullSide * (0.034 * loadBell + 0.012 * Math.sin(pullFrac * Math.PI)) * loadMotionScale,
+        16,
+        dt,
+      );
+      this.armClimbCamPitch = THREE.MathUtils.damp(
+        this.armClimbCamPitch,
+        0.095 - 0.032 * loadBell,
+        12,
+        dt,
+      );
+
+      // Keep feet & capsule locked flush against exact oriented climbable box face bounds
+      let matchedBox: CourseBox | null = null;
+      for (let i = 0; i < this.boxes.length; i++) {
+        if (this.boxes[i].id === this.armClimbBoxId) {
+          matchedBox = this.boxes[i];
+          break;
+        }
+      }
+      if (matchedBox) {
+        const dx = this.feetPos.x - matchedBox.center.x;
+        const dz = this.feetPos.z - matchedBox.center.z;
+        let lx = dx * matchedBox.cosYaw - dz * matchedBox.sinYaw;
+        let lz = dx * matchedBox.sinYaw + dz * matchedBox.cosYaw;
+        const hx = matchedBox.halfExtents.x;
+        const hz = matchedBox.halfExtents.z;
+
+        const lnX =
+          this.ledgeNormalX * matchedBox.cosYaw -
+          this.ledgeNormalZ * matchedBox.sinYaw;
+        const lnZ =
+          this.ledgeNormalX * matchedBox.sinYaw +
+          this.ledgeNormalZ * matchedBox.cosYaw;
+        const isXFace = Math.abs(lnX) >= Math.abs(lnZ);
+        if (isXFace) {
+          const s = lnX >= 0 ? 1 : -1;
+          lx = s * hx;
+          lz = THREE.MathUtils.clamp(lz, -hz + 0.34, hz - 0.34);
+        } else {
+          const s = lnZ >= 0 ? 1 : -1;
+          lz = s * hz;
+          lx = THREE.MathUtils.clamp(lx, -hx + 0.34, hx - 0.34);
+        }
+        const cx = matchedBox.center.x + lx * matchedBox.cosYaw + lz * matchedBox.sinYaw;
+        const cz = matchedBox.center.z - lx * matchedBox.sinYaw + lz * matchedBox.cosYaw;
+        this.armClimbContactX = cx;
+        this.armClimbContactZ = cz;
+        this.ledgeContactX = cx;
+        this.ledgeContactZ = cz;
+        this.feetPos.x = cx + this.ledgeNormalX * (wr.playerRadiusM + 0.05);
+        this.feetPos.z = cz + this.ledgeNormalZ * (wr.playerRadiusM + 0.05);
+      }
+
+      // Check top lip auto-mantle onto summit platform
+      if (this.feetPos.y >= this.ledgeBoxTop - 1.68 && moveFwd > 0.08) {
+        const topLedge = detectLedgeGrabCandidate(
+          this.feetPos,
+          -this.ledgeNormalX,
+          -this.ledgeNormalZ,
+          wr.playerRadiusM,
+          1.78,
+          this.boxes,
+        );
+        if (topLedge) {
+          this.ledgeState = 'climb';
+          // Start smoothly from lip-grip / pull transition so summit hands plant flat on top without clipping!
+          this.ledgeClimbTimer = this.ledgeClimbDuration * 0.22;
+          this.ledgeStartPos.copy(this.feetPos);
+          this.ledgeStandPos.copy(topLedge.standFeetPos);
+          this.ledgeContactX = topLedge.contactX;
+          this.ledgeContactZ = topLedge.contactZ;
+          this.ledgeBoxTop = topLedge.ledgeY;
+          this.armClimbCamRoll = 0;
+          this.armClimbCamDip = 0;
+          this.armClimbCamPitch = 0;
+          this.cameraPitchKick += 0.014;
+          this.cameraRollKickVel += 0.55;
+          this.emitSoundEvent('ledge_climb', moveSource, 1.0);
+        }
+      } else if (
+        crouchJustPressed ||
+        ((this.feetPos.y <= this.armClimbBoxBot + 0.05 || this.armClimbStep < -this.armClimbBaseStep - 0.1) &&
+          moveFwd < -0.1)
+      ) {
+        this.ledgeState = 'none';
+        this.armClimbCamRoll = 0;
+        this.armClimbCamDip = 0;
+        this.armClimbCamPitch = 0;
+        this.armClimbCooldown = 0.28;
+        this.armClimbLastFaceId = this.armClimbFaceId;
+        this.armClimbSameFaceCooldown = 0.28;
+        this.feetPos.x += this.ledgeNormalX * 0.22;
+        this.feetPos.z += this.ledgeNormalZ * 0.22;
+        this.moveVel.set(this.ledgeNormalX * 1.4, 0, this.ledgeNormalZ * 1.4);
+        this.verticalVel = -1.2;
+        this.emitSoundEvent('ledge_drop', moveSource, 0.75);
+        this.restoreWeaponAfterLedge(false);
+      }
+    } else if (this.wallMode === 'wallRunUp') {
+      // Vertical scramble up shorter walls to reach ledges
+      this.wallRunTimer += dt;
+      const frac = THREE.MathUtils.clamp(
+        this.wallRunTimer / wr.runUpDurationSec,
+        0,
+        1,
+      );
+      this.verticalVel =
+        THREE.MathUtils.lerp(wr.runUpInitVel, 0.85, frac) -
+        wr.wallGravity * 1.4 * dt;
+
+      const latStrafe = moveRight * 2.2;
+      this.moveVel.x =
+        (_vecB.x * latStrafe) - this.wallNormalX * 1.85;
+      this.moveVel.z =
+        (_vecB.z * latStrafe) - this.wallNormalZ * 1.85;
+
+      this.wallStepAccum += Math.max(2.0, this.verticalVel) * dt;
+      if (this.wallStepAccum >= 0.95) {
+        this.wallStepAccum -= 0.95;
+        this.wallContactPulse = 0.72;
+        this.emitSoundEvent('wall_run_up', moveSource, 0.85);
+      }
+
+      if (crouchJustPressed || moveFwd < -0.15) {
+        this.exitWallMode('dismount');
+      } else if (this.wallRunTimer >= wr.runUpDurationSec || this.verticalVel <= 0.35) {
+        if (this.wallIsClimbable && this.activeClimbCandidate) {
+          const cc = this.activeClimbCandidate;
+          const RUNG_STEP = 0.62;
+          const EYE_TO_HOLD = 1.52;
+          const k0 = Math.max(
+            0,
+            Math.round((this.feetPos.y + EYE_TO_HOLD - (cc.boxBot + 0.75)) / RUNG_STEP) - 1,
+          );
+          const initRungY = Math.min(cc.boxTop - 0.015, cc.boxBot + 0.75 + (k0 + 1) * RUNG_STEP);
+          this.exitWallMode('slideStop');
+          this.stowWeaponForLedge();
+          this.ledgeState = 'armClimb';
+          this.armClimbBoxId = cc.boxId;
+          this.armClimbFaceId = cc.faceId;
+          this.ledgeNormalX = cc.normalX;
+          this.ledgeNormalZ = cc.normalZ;
+          this.armClimbTangentX = cc.tangentX;
+          this.armClimbTangentZ = cc.tangentZ;
+          this.armClimbContactX = cc.contactX;
+          this.armClimbContactZ = cc.contactZ;
+          this.ledgeContactX = cc.contactX;
+          this.ledgeContactZ = cc.contactZ;
+          this.armClimbBoxBot = cc.boxBot;
+          this.ledgeBoxTop = cc.boxTop;
+          this.armClimbBaseStep = k0;
+          this.armClimbStep = 0;
+          this.armClimbTime = 0;
+          this.armClimbEntryErrY = this.feetPos.y - (initRungY - EYE_TO_HOLD);
+          this.armClimbPhase = 0;
+          this.moveVel.set(0, 0, 0);
+          this.verticalVel = 0;
+          this.emitSoundEvent('arm_climb_rung', moveSource, 0.9);
+        } else {
+          this.exitWallMode('dismount');
+        }
+      }
+    } else if (this.wallMode === 'wallRun') {
       this.wallRunTimer += dt;
       this.wallRunSpeed = Math.max(4.8, this.wallRunSpeed - wr.speedDecayPerSec * dt);
 
@@ -1411,7 +2073,10 @@ export class PlayerKit {
         );
       }
 
-      // Escapable slide: pulling strongly away from wall or pressing Crouch drops cleanly off
+      // Escapable slide: pulling strongly away from wall or pressing Crouch (after entry press) drops cleanly off
+      if (!crouchHeld) {
+        this.wallSlideHeldCrouchEntry = false;
+      }
       const wishAway =
         (moveFwd * _vecA.x + moveRight * _vecB.x) * this.wallNormalX +
         (moveFwd * _vecA.z + moveRight * _vecB.z) * this.wallNormalZ;
@@ -1420,7 +2085,7 @@ export class PlayerKit {
       } else {
         this.wallPullAwayTimer = 0;
       }
-      if (crouchJustPressed || this.wallPullAwayTimer > 0.14) {
+      if ((crouchJustPressed && !this.wallSlideHeldCrouchEntry) || this.wallPullAwayTimer > 0.14) {
         this.moveVel.x += this.wallNormalX * 3.4;
         this.moveVel.z += this.wallNormalZ * 3.4;
         this.exitWallMode('slideStop');
@@ -1456,128 +2121,333 @@ export class PlayerKit {
         : isSprinting
           ? mv.sprintSpeed
           : THREE.MathUtils.lerp(mv.walkSpeed, mv.adsSpeed, this.adsBlend);
-      _vecC.set(0, 0, 0);
       const hasInput = Math.abs(moveFwd) > 0.01 || Math.abs(moveRight) > 0.01;
-      if (hasInput) {
-        _vecC.addScaledVector(_vecA, moveFwd).addScaledVector(_vecB, moveRight);
+      if (this.isGrounded) {
+        _vecC.set(0, 0, 0);
+        if (hasInput) {
+          _vecC.addScaledVector(_vecA, moveFwd).addScaledVector(_vecB, moveRight);
+          if (_vecC.lengthSq() > 1) _vecC.normalize();
+          _vecC.multiplyScalar(maxSpeed);
+        }
+        const accel = hasInput ? mv.groundAccel : mv.groundDecel;
+        this.moveVel.x = THREE.MathUtils.damp(this.moveVel.x, _vecC.x, accel, dt);
+        this.moveVel.z = THREE.MathUtils.damp(this.moveVel.z, _vecC.z, accel, dt);
+      } else if (hasInput) {
+        // Air steering: preserve superhuman wall-leap / sprint-jump momentum across large gaps
+        // instead of clamping high launch velocity down to sprintSpeed!
+        _vecC.set(0, 0, 0).addScaledVector(_vecA, moveFwd).addScaledVector(_vecB, moveRight);
         if (_vecC.lengthSq() > 1) _vecC.normalize();
-        _vecC.multiplyScalar(maxSpeed);
+        const curSpeed = Math.hypot(this.moveVel.x, this.moveVel.z);
+        const alignDot =
+          curSpeed > 0.5
+            ? (this.moveVel.x * _vecC.x + this.moveVel.z * _vecC.z) / curSpeed
+            : 0;
+        const targetAirSpeed =
+          curSpeed > maxSpeed && alignDot > -0.25
+            ? Math.max(maxSpeed, curSpeed * Math.exp(-mv.airDrag * dt))
+            : maxSpeed;
+        _vecC.multiplyScalar(targetAirSpeed);
+        this.moveVel.x = THREE.MathUtils.damp(this.moveVel.x, _vecC.x, mv.airAccel, dt);
+        this.moveVel.z = THREE.MathUtils.damp(this.moveVel.z, _vecC.z, mv.airAccel, dt);
+      } else {
+        this.moveVel.x = THREE.MathUtils.damp(this.moveVel.x, 0, mv.airDrag, dt);
+        this.moveVel.z = THREE.MathUtils.damp(this.moveVel.z, 0, mv.airDrag, dt);
       }
-      const accel = this.isGrounded
-        ? hasInput
-          ? mv.groundAccel
-          : mv.groundDecel
-        : hasInput
-          ? mv.airAccel
-          : mv.airDrag;
-      this.moveVel.x = THREE.MathUtils.damp(this.moveVel.x, _vecC.x, accel, dt);
-      this.moveVel.z = THREE.MathUtils.damp(this.moveVel.z, _vecC.z, accel, dt);
     }
 
     // -----------------------------------------------------------------------
-    // 3. INTEGRATE POSITION & RESOLVE 3D COURSE COLLISIONS + WALL CANDIDATES
+    // 3. INTEGRATE POSITION & RESOLVE 3D COURSE COLLISIONS + WALL / LEDGE
     // -----------------------------------------------------------------------
     const prevX = this.feetPos.x;
     const prevZ = this.feetPos.z;
     const prevGrounded = this.isGrounded;
 
-    if (this.wallMode === 'none' && !this.isGrounded) {
-      this.verticalVel -= mv.gravity * dt;
-    }
-
-    this.feetPos.x += this.moveVel.x * dt;
-    this.feetPos.z += this.moveVel.z * dt;
-    this.feetPos.y += this.verticalVel * dt;
-
-    const prevFallVel = this.verticalVel;
-    this.moveVel.y = this.verticalVel;
-    const capsuleH = this.isCrouching ? 1.15 : 1.78;
-    const col = resolveCourseCollision(
-      this.feetPos,
-      this.moveVel,
-      wr.playerRadiusM,
-      capsuleH,
-      wr.mountReachM,
-      this.boxes,
-    );
-    this.verticalVel = this.moveVel.y;
-    this.moveVel.y = 0;
-
-    if (col.grounded) {
-      if (!prevGrounded) {
-        const impact = Math.min(1, Math.abs(prevFallVel) / 8.5);
-        this.landDipY = -0.105 * impact;
-        this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.32 * impact);
-        this.recoilPitchVel -= 1.15 * impact;
-        this.emitSoundEvent('land', moveSource, impact);
-        if (this.wallMode !== 'none') {
-          this.exitWallMode('slideStop');
-        }
-        const landSpeed = Math.hypot(this.moveVel.x, this.moveVel.z);
-        if (crouchHeld && landSpeed >= mv.walkSpeed * 1.06 && this.slideCooldown <= 0) {
-          startGroundSlide(landSpeed, this.gpCrouch ? 'gamepad' : 'kbm');
-        }
-      }
-      this.isGrounded = true;
-      this.verticalVel = 0;
-    } else {
-      this.isGrounded = false;
-    }
-
-    // Safety respawn if player falls below the Kaluga sky deck
-    if (this.feetPos.y < this.courseSpec.fallRespawnY) {
-      this.respawnAtCheckpoint();
-    }
-
-    // Auto-advance checkpoint based on nearest visited checkpoint
-    for (let i = 0; i < this.courseSpec.checkpoints.length; i++) {
-      const cp = this.courseSpec.checkpoints[i];
-      if (this.feetPos.distanceToSquared(cp.position) < 42 && this.isGrounded) {
-        this.activeCheckpointIndex = i;
-      }
-    }
-
-    // -----------------------------------------------------------------------
-    // 4. WALL MOUNT / MAINTAIN / RUN-OFF LOGIC
-    // -----------------------------------------------------------------------
-    const wc = col.wallCandidate;
-    if (this.wallMode !== 'none') {
-      if (!wc) {
-        // Ran cleanly off end of wall -> carry full tangent momentum across gap!
-        this.moveVel.x = this.wallTangentX * this.wallRunSpeed;
-        this.moveVel.z = this.wallTangentZ * this.wallRunSpeed;
-        this.exitWallMode('dismount');
-      } else {
-        // Update normal/tangent dynamically for smooth angled-segment tracking
-        this.wallNormalX = wc.normalX;
-        this.wallNormalZ = wc.normalZ;
-        this.wallMaterial = wc.materialKind;
-        const tAx = -wc.normalZ;
-        const tAz = wc.normalX;
-        const alignA = tAx * this.wallTangentX + tAz * this.wallTangentZ;
-        if (alignA >= 0) {
-          this.wallTangentX = tAx;
-          this.wallTangentZ = tAz;
+    if (this.ledgeState === 'none') {
+      if (this.wallMode === 'none' && !this.isGrounded) {
+        if (this.verticalVel > 0.85) {
+          this.airFallTimer = 0;
+          this.verticalVel -= mv.gravity * dt;
+        } else if (this.verticalVel >= -0.85) {
+          // Clear apex peak hang before exponential downward snap
+          this.airFallTimer += dt * 0.35;
+          this.verticalVel -= mv.gravity * 0.72 * dt;
         } else {
-          this.wallTangentX = -tAx;
-          this.wallTangentZ = -tAz;
+          // Exponential gravity acceleration on descent until landing back at ground height
+          this.airFallTimer += dt;
+          const expMult = Math.min(
+            mv.fallGravityMaxMult,
+            Math.exp(mv.fallGravityExpRate * this.airFallTimer),
+          );
+          this.verticalVel -= mv.gravity * expMult * dt;
         }
-        // Re-evaluate side relative to camera right (_vecB)
-        const rightDot = wc.normalX * _vecB.x + wc.normalZ * _vecB.z;
-        this.wallSide = rightDot >= 0 ? -1 : 1;
+      } else {
+        this.airFallTimer = 0;
       }
-    } else if (
-      !this.isGrounded &&
-      !this.isCrouching &&
-      !this.isSliding &&
-      wc &&
-      (shiftHeld || isSprinting || this.airSprintActive || this.gpSprintLatched)
-    ) {
-      const sameWallBlocked =
-        wc.faceId === this.lastDismountFaceId && this.sameWallCooldown > 0;
-      const postSpeed = Math.hypot(this.moveVel.x, this.moveVel.z);
-      if (!sameWallBlocked && postSpeed >= wr.entryMinSpeed * 0.72) {
-        // Choose wall tangent matching travel/look direction
+
+      const prevFallVel = this.verticalVel;
+      this.moveVel.y = this.verticalVel;
+      const capsuleH = this.isCrouching ? 1.15 : 1.78;
+      const col = integrateAndResolveCourseCollision(
+        this.feetPos,
+        this.moveVel,
+        dt,
+        wr.playerRadiusM,
+        capsuleH,
+        wr.mountReachM,
+        this.boxes,
+      );
+      this.verticalVel = this.moveVel.y;
+      this.moveVel.y = 0;
+      this.activeClimbCandidate = col.climbCandidate;
+
+      if (col.grounded) {
+        if (!prevGrounded) {
+          const fallSpeed = Math.abs(prevFallVel);
+          const impact = Math.min(1, Math.max(0, (fallSpeed - 2.0) / 11.2));
+          const heavyImpact = impact * (0.65 + 0.55 * impact);
+          this.landDipY = -0.155 * Math.min(1.15, heavyImpact);
+          this.cameraTrauma = Math.min(0.68, this.cameraTrauma + 0.44 * heavyImpact);
+          this.recoilPitchVel -= 1.65 * heavyImpact;
+          this.recoilKickZVel -= 0.16 * heavyImpact;
+          this.cameraPitchKick -= 0.026 * heavyImpact;
+          this.cameraRollKickVel += (Math.random() < 0.5 ? -1 : 1) * 0.6 * heavyImpact;
+          this.emitSoundEvent('land', moveSource, Math.min(1, heavyImpact));
+          if (this.wallMode !== 'none') {
+            this.exitWallMode('slideStop');
+          }
+          const landSpeed = Math.hypot(this.moveVel.x, this.moveVel.z);
+          if (crouchHeld && landSpeed >= mv.walkSpeed * 1.06 && this.slideCooldown <= 0) {
+            startGroundSlide(landSpeed, this.gpCrouch ? 'gamepad' : 'kbm');
+          }
+        }
+        this.isGrounded = true;
+        this.verticalVel = 0;
+        this.airFallTimer = 0;
+      } else {
+        this.isGrounded = false;
+      }
+
+      // Safety respawn if player falls below the Kaluga sky deck
+      if (this.feetPos.y < this.courseSpec.fallRespawnY) {
+        this.respawnAtCheckpoint();
+      }
+
+      // Auto-advance checkpoint based on nearest visited checkpoint
+      for (let i = 0; i < this.courseSpec.checkpoints.length; i++) {
+        const cp = this.courseSpec.checkpoints[i];
+        if (this.feetPos.distanceToSquared(cp.position) < 42 && this.isGrounded) {
+          this.activeCheckpointIndex = i;
+        }
+      }
+
+      // ---------------------------------------------------------------------
+      // 3B. LEDGE GRAB DETECTION (Disabled while wall-sliding or actively aiming/firing)
+      // ---------------------------------------------------------------------
+      const weaponCombatBusy =
+        this.lmbHeld ||
+        this.rtHeld ||
+        this.adsHeld ||
+        this.gpAdsHeld ||
+        this.adsToggled;
+      if (
+        !this.isGrounded &&
+        !this.isSliding &&
+        this.wallMode !== 'wallSlide' &&
+        !weaponCombatBusy &&
+        this.ledgeCooldown <= 0 &&
+        this.verticalVel <= (this.wallMode === 'wallRunUp' ? 8.8 : 5.8)
+      ) {
+        const wantsGrab =
+          moveFwd > 0.08 ||
+          jumpHeld ||
+          jumpJustPressed ||
+          this.wallMode === 'wallRun' ||
+          this.wallMode === 'wallRunUp' ||
+          this.verticalVel < 1.2;
+        if (wantsGrab) {
+          const ledge = detectLedgeGrabCandidate(
+            this.feetPos,
+            _vecA.x,
+            _vecA.z,
+            wr.playerRadiusM,
+            1.78,
+            this.boxes,
+          );
+          if (ledge) {
+            if (this.wallMode !== 'none') {
+              this.exitWallMode('slideStop');
+            }
+            this.stowWeaponForLedge();
+            this.ledgeState = 'hang';
+            this.ledgeHangTimer = 0;
+            this.ledgeClimbTimer = 0;
+            this.ledgeHangPos.copy(ledge.hangFeetPos);
+            this.ledgeStandPos.copy(ledge.standFeetPos);
+            this.ledgeNormalX = ledge.normalX;
+            this.ledgeNormalZ = ledge.normalZ;
+            this.ledgeContactX = ledge.contactX;
+            this.ledgeContactZ = ledge.contactZ;
+            this.ledgeBoxTop = ledge.ledgeY;
+            this.moveVel.set(0, 0, 0);
+            this.verticalVel = 0;
+            this.airFallTimer = 0;
+            this.cameraPitchKick += 0.032;
+            this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.16);
+            this.emitSoundEvent('ledge_grab', moveSource, 1.0);
+
+            // Softly turn player toward ledge if glancing sharply away
+            const inwardYaw = Math.atan2(ledge.normalX, ledge.normalZ);
+            let yDiff = inwardYaw - this.yaw;
+            while (yDiff > Math.PI) yDiff -= Math.PI * 2;
+            while (yDiff < -Math.PI) yDiff += Math.PI * 2;
+            if (Math.abs(yDiff) > 0.45) {
+              this.yaw += yDiff * 0.55;
+            }
+          }
+        }
+      }
+
+      // ---------------------------------------------------------------------
+      // 3C. ARM-CLIMB ENGAGEMENT (Walk straight into climb wall OR grab airborne)
+      // ---------------------------------------------------------------------
+      if (
+        this.ledgeState === 'none' &&
+        !this.isSliding &&
+        this.wallMode !== 'wallSlide' &&
+        !weaponCombatBusy &&
+        this.armClimbCooldown <= 0 &&
+        col.climbCandidate &&
+        (this.wallMode !== 'wallRunUp' || this.verticalVel < 1.8)
+      ) {
+        const cc = col.climbCandidate;
+        const sameClimbBlocked =
+          cc.faceId === this.armClimbLastFaceId && this.armClimbSameFaceCooldown > 0;
+        const facingClimbDot = -(_vecA.x * cc.normalX + _vecA.z * cc.normalZ);
+        const wantsAirGrab =
+          !this.isGrounded &&
+          facingClimbDot > 0.48 &&
+          (moveFwd > 0.1 || jumpHeld || this.wallMode === 'wallRunUp' || this.verticalVel < 2.2);
+        const wantsGroundGrab =
+          this.isGrounded &&
+          !this.isCrouching &&
+          facingClimbDot > 0.68 &&
+          moveFwd > 0.45 &&
+          cc.boxTop - this.feetPos.y > 2.2;
+        if (!sameClimbBlocked && (wantsAirGrab || wantsGroundGrab)) {
+          if (this.wallMode !== 'none') {
+            this.exitWallMode('slideStop');
+          }
+          const RUNG_STEP = 0.62;
+          const EYE_TO_HOLD = 1.52;
+          const k0 = Math.max(
+            0,
+            Math.round((this.feetPos.y + EYE_TO_HOLD - (cc.boxBot + 0.75)) / RUNG_STEP) - 1,
+          );
+          const initRungY = Math.min(cc.boxTop - 0.015, cc.boxBot + 0.75 + (k0 + 1) * RUNG_STEP);
+          this.stowWeaponForLedge();
+          this.ledgeState = 'armClimb';
+          this.armClimbBoxId = cc.boxId;
+          this.armClimbFaceId = cc.faceId;
+          this.ledgeNormalX = cc.normalX;
+          this.ledgeNormalZ = cc.normalZ;
+          this.armClimbTangentX = cc.tangentX;
+          this.armClimbTangentZ = cc.tangentZ;
+          this.armClimbContactX = cc.contactX;
+          this.armClimbContactZ = cc.contactZ;
+          this.ledgeContactX = cc.contactX;
+          this.ledgeContactZ = cc.contactZ;
+          this.armClimbBoxBot = cc.boxBot;
+          this.ledgeBoxTop = cc.boxTop;
+          this.feetPos.x = cc.contactX + cc.normalX * (wr.playerRadiusM + 0.05);
+          this.feetPos.z = cc.contactZ + cc.normalZ * (wr.playerRadiusM + 0.05);
+          this.moveVel.set(0, 0, 0);
+          this.verticalVel = 0;
+          this.isGrounded = false;
+          this.airFallTimer = 0;
+          this.armClimbBaseStep = k0;
+          this.armClimbStep = 0;
+          this.armClimbTime = 0;
+          this.armClimbEntryErrY = this.feetPos.y - (initRungY - EYE_TO_HOLD);
+          this.armClimbCamRoll = 0;
+          this.armClimbCamDip = 0;
+          this.armClimbCamPitch = 0.08;
+          this.armClimbPhase = 0;
+          this.armClimbStepRung = 0;
+          this.cameraPitchKick += 0.018;
+          this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.1);
+          this.emitSoundEvent('arm_climb_rung', moveSource, 0.9);
+        }
+      }
+
+      // ---------------------------------------------------------------------
+      // 4. WALL MOUNT / RUN-UP / DIRECT WALL-SLIDE / MAINTAIN / RUN-OFF LOGIC
+      // ---------------------------------------------------------------------
+      const wc = this.ledgeState === 'none' ? col.wallCandidate : null;
+      if (this.ledgeState !== 'none') {
+        // Skip wall mount while hanging/climbing a ledge or wall
+      } else if (this.wallMode === 'wallRunUp') {
+        if (!wc || wc.boxTop < this.feetPos.y + 0.12) {
+          this.exitWallMode('dismount');
+        } else {
+          this.wallNormalX = wc.normalX;
+          this.wallNormalZ = wc.normalZ;
+          this.wallMaterial = wc.materialKind;
+          this.wallSurfaceDistM = wc.distance;
+          this.wallBoxTop = wc.boxTop;
+          this.wallIsClimbable = wc.climbable;
+        }
+      } else if (this.wallMode !== 'none') {
+        if (!wc) {
+          if (this.wallMode === 'wallRun' && this.wallJumpLoadTimer >= 0) {
+            executeWallJumpLaunch('wallRun', this.wallJumpLoadSrc);
+          } else {
+            // Ran cleanly off end of wall -> carry full tangent momentum across gap!
+            this.moveVel.x = this.wallTangentX * this.wallRunSpeed;
+            this.moveVel.z = this.wallTangentZ * this.wallRunSpeed;
+            this.exitWallMode('dismount');
+          }
+        } else {
+          // Update normal/tangent dynamically for smooth angled-segment tracking
+          this.wallNormalX = wc.normalX;
+          this.wallNormalZ = wc.normalZ;
+          this.wallMaterial = wc.materialKind;
+          this.wallSurfaceDistM = wc.distance;
+          this.wallBoxTop = wc.boxTop;
+          this.wallIsClimbable = wc.climbable;
+          const tAx = -wc.normalZ;
+          const tAz = wc.normalX;
+          const alignA = tAx * this.wallTangentX + tAz * this.wallTangentZ;
+          if (alignA >= 0) {
+            this.wallTangentX = tAx;
+            this.wallTangentZ = tAz;
+          } else {
+            this.wallTangentX = -tAx;
+            this.wallTangentZ = -tAz;
+          }
+          // Re-evaluate side relative to camera right (_vecB)
+          const rightDot = wc.normalX * _vecB.x + wc.normalZ * _vecB.z;
+          this.wallSide = rightDot >= 0 ? -1 : 1;
+        }
+      } else if (!this.isSliding && wc) {
+        const sameWallBlocked =
+          wc.faceId === this.lastDismountFaceId && this.sameWallCooldown > 0;
+        const postSpeed = Math.hypot(this.moveVel.x, this.moveVel.z);
+        const facingDot = -(_vecA.x * wc.normalX + _vecA.z * wc.normalZ);
+        const heightAboveFeet = wc.boxTop - this.feetPos.y;
+        const sprintIntent =
+          shiftHeld || isSprinting || this.airSprintActive || this.gpSprintLatched;
+
+        // Vertical Wall Run-Up: sprint or jump head-on into shorter runnable/climbable walls!
+        const canRunUp =
+          !this.isCrouching &&
+          !crouchHeld &&
+          facingDot > 0.52 &&
+          moveFwd > 0.2 &&
+          (heightAboveFeet <= wr.runUpMaxHeightM || wc.climbable) &&
+          heightAboveFeet > 0.85 &&
+          (sprintIntent || (!this.isGrounded && postSpeed >= 3.2));
+
+        // Direct Wall-Slide: engage smoothly anytime airborne & pressing Crouch or descending alongside a wall
         const tAx = -wc.normalZ;
         const tAz = wc.normalX;
         const dirX = postSpeed > 0.5 ? this.moveVel.x / postSpeed : _vecA.x;
@@ -1585,7 +2455,6 @@ export class PlayerKit {
         const dotA = dirX * tAx + dirZ * tAz;
         const dotLookA = _vecA.x * tAx + _vecA.z * tAz;
         const useA = Math.abs(dotA) > 0.12 ? dotA >= 0 : dotLookA >= 0;
-
         const tx = useA ? tAx : -tAx;
         const tz = useA ? tAz : -tAz;
         const cosAngle = Math.abs(dirX * tx + dirZ * tz);
@@ -1593,7 +2462,38 @@ export class PlayerKit {
           Math.acos(THREE.MathUtils.clamp(cosAngle, 0, 1)),
         );
 
-        if (angleDeg <= wr.entryMaxAngleDeg) {
+        if (!sameWallBlocked && canRunUp) {
+          this.wallMode = 'wallRunUp';
+          this.wallFaceId = wc.faceId;
+          this.wallNormalX = wc.normalX;
+          this.wallNormalZ = wc.normalZ;
+          this.wallTangentX = -wc.normalZ;
+          this.wallTangentZ = wc.normalX;
+          this.wallMaterial = wc.materialKind;
+          this.wallSide = 0;
+          this.wallRunTimer = 0;
+          this.wallSlideTimer = 0;
+          this.wallStepAccum = 0;
+          this.wallSurfaceDistM = wc.distance;
+          this.wallBoxTop = wc.boxTop;
+          this.wallIsClimbable = wc.climbable;
+          this.isGrounded = false;
+          this.airFallTimer = 0;
+          this.feetPos.y += 0.06;
+          this.verticalVel = Math.max(this.verticalVel * 0.35, wr.runUpInitVel);
+          this.wallContactPulse = 1.0;
+          this.cameraPitchKick += 0.024;
+          this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.14);
+          this.emitSoundEvent('wall_run_up', moveSource, 1.0);
+        } else if (
+          !this.isGrounded &&
+          !this.isCrouching &&
+          !crouchHeld &&
+          sprintIntent &&
+          !sameWallBlocked &&
+          postSpeed >= wr.entryMinSpeed * 0.72 &&
+          angleDeg <= wr.entryMaxAngleDeg
+        ) {
           this.wallMode = 'wallRun';
           this.wallFaceId = wc.faceId;
           this.wallNormalX = wc.normalX;
@@ -1601,6 +2501,9 @@ export class PlayerKit {
           this.wallTangentX = tx;
           this.wallTangentZ = tz;
           this.wallMaterial = wc.materialKind;
+          this.wallSurfaceDistM = wc.distance;
+          this.wallBoxTop = wc.boxTop;
+          this.wallIsClimbable = wc.climbable;
           const rightDot = wc.normalX * _vecB.x + wc.normalZ * _vecB.z;
           this.wallSide = rightDot >= 0 ? -1 : 1;
           this.wallRunTimer = 0;
@@ -1613,13 +2516,42 @@ export class PlayerKit {
           );
           // Heroic vertical arrest on wall mount
           this.verticalVel = Math.max(this.verticalVel * 0.25, wr.mountUpCarry);
+          this.airFallTimer = 0;
           this.wallContactPulse = 1.0;
           this.cameraTrauma = Math.min(1, this.cameraTrauma + 0.18);
           this.cameraRollKickVel += this.wallSide * 1.6;
           this.emitSoundEvent('wall_mount', moveSource, 1.0);
+        } else if (
+          !this.isGrounded &&
+          !sameWallBlocked &&
+          (crouchHeld || (this.verticalVel < -1.8 && (weaponCombatBusy || !sprintIntent)))
+        ) {
+          this.wallMode = 'wallSlide';
+          this.wallFaceId = wc.faceId;
+          this.wallNormalX = wc.normalX;
+          this.wallNormalZ = wc.normalZ;
+          this.wallTangentX = tx;
+          this.wallTangentZ = tz;
+          this.wallMaterial = wc.materialKind;
+          this.wallSurfaceDistM = wc.distance;
+          this.wallBoxTop = wc.boxTop;
+          this.wallIsClimbable = wc.climbable;
+          const rightDot = wc.normalX * _vecB.x + wc.normalZ * _vecB.z;
+          this.wallSide = rightDot >= 0 ? -1 : 1;
+          this.wallRunTimer = 0;
+          this.wallSlideTimer = 0;
+          this.wallPullAwayTimer = 0;
+          this.wallSlideHeldCrouchEntry = crouchHeld;
+          this.isCrouching = false;
+          this.wallRunSpeed = Math.min(postSpeed, wr.minRunSpeed);
+          this.verticalVel = Math.min(this.verticalVel, -1.1);
+          this.airFallTimer = 0;
+          this.wallContactPulse = 0.85;
+          this.cameraRollKickVel += this.wallSide * 1.2;
+          this.emitSoundEvent('wall_slide_start', moveSource, 0.55);
         }
       }
-    }
+    } // end if (this.ledgeState === 'none')
 
     // Ground footsteps
     const frameDist = Math.hypot(this.feetPos.x - prevX, this.feetPos.z - prevZ);
@@ -1638,22 +2570,69 @@ export class PlayerKit {
       this.footstepAccum = 0;
     }
 
-    // Eye height & blends
-    const targetEyeHeight = this.isSliding
+    // Eye height, jump-load camera crouch dip & mantle crouch-to-stand curve
+    let targetEyeHeight = this.isSliding
       ? mv.slideEyeHeight
       : this.isCrouching
         ? mv.crouchEyeHeight
         : mv.standEyeHeight;
+    if (this.ledgeState === 'climb') {
+      const cu = THREE.MathUtils.clamp(
+        this.ledgeClimbTimer / this.ledgeClimbDuration,
+        0,
+        1,
+      );
+      const crouchIn = THREE.MathUtils.smoothstep(cu, 0.24, 0.60);
+      const standOut = THREE.MathUtils.smoothstep(cu, 0.72, 1.0);
+      const climbDipFactor = crouchIn * (1 - standOut);
+      targetEyeHeight = THREE.MathUtils.lerp(
+        targetEyeHeight,
+        0.84,
+        climbDipFactor,
+      );
+    }
+    if (this.ledgeState !== 'armClimb') {
+      this.armClimbCamDip = THREE.MathUtils.damp(this.armClimbCamDip, 0, 14, dt);
+      this.armClimbCamRoll = THREE.MathUtils.damp(this.armClimbCamRoll, 0, 14, dt);
+      this.armClimbCamPitch = THREE.MathUtils.damp(this.armClimbCamPitch, 0, 14, dt);
+    }
     this.playerEyeHeight = THREE.MathUtils.damp(
       this.playerEyeHeight,
       targetEyeHeight,
-      this.isSliding ? 15.5 : 10.5,
+      this.ledgeState === 'climb' ? 14.5 : this.isSliding ? 15.5 : 10.5,
+      dt,
+    );
+    const groundLoadActive = this.jumpLoadTimer >= 0 && mv.jumpLoadDuration > 0.005;
+    const wallLoadActive = this.wallJumpLoadTimer >= 0 && wr.leapLoadDuration > 0.005;
+    const jumpLoadActive = groundLoadActive || wallLoadActive;
+    const jumpLoadFrac = groundLoadActive
+      ? THREE.MathUtils.clamp(this.jumpLoadTimer / mv.jumpLoadDuration, 0, 1)
+      : wallLoadActive
+        ? THREE.MathUtils.clamp(this.wallJumpLoadTimer / wr.leapLoadDuration, 0, 1)
+        : 0;
+    const jumpLoadCurve = jumpLoadActive ? Math.sin(jumpLoadFrac * Math.PI * 0.68) : 0;
+    this.jumpLoadBlend = THREE.MathUtils.damp(
+      this.jumpLoadBlend,
+      jumpLoadActive ? jumpLoadCurve : 0,
+      jumpLoadActive ? 42 : 24,
+      dt,
+    );
+    this.jumpLoadCamDip = THREE.MathUtils.damp(
+      this.jumpLoadCamDip,
+      jumpLoadActive ? -mv.jumpLoadEyeDip * jumpLoadCurve : 0,
+      jumpLoadActive ? 42 : 22,
+      dt,
+    );
+    this.jumpLoadCamPitch = THREE.MathUtils.damp(
+      this.jumpLoadCamPitch,
+      jumpLoadActive ? -0.036 * jumpLoadCurve : 0,
+      jumpLoadActive ? 40 : 20,
       dt,
     );
     this.landDipY = THREE.MathUtils.damp(this.landDipY, 0, 12.5, dt);
     this.playerPos.set(
       this.feetPos.x,
-      this.feetPos.y + this.playerEyeHeight,
+      this.feetPos.y + this.playerEyeHeight + this.jumpLoadCamDip + this.armClimbCamDip,
       this.feetPos.z,
     );
 
@@ -1675,16 +2654,36 @@ export class PlayerKit {
       11.5,
       dt,
     );
+    this.wallRunUpBlend = THREE.MathUtils.damp(
+      this.wallRunUpBlend,
+      this.wallMode === 'wallRunUp' ? 1 : 0,
+      13.5,
+      dt,
+    );
     this.wallSlideBlend = THREE.MathUtils.damp(
       this.wallSlideBlend,
       this.wallMode === 'wallSlide' ? 1 : 0,
       11.5,
       dt,
     );
+    this.ledgeBlend = THREE.MathUtils.damp(
+      this.ledgeBlend,
+      this.ledgeState === 'hang' || this.ledgeState === 'climb' ? 1 : 0,
+      this.ledgeState === 'hang' || this.ledgeState === 'climb' ? 24 : 14,
+      dt,
+    );
+    this.armClimbBlend = THREE.MathUtils.damp(
+      this.armClimbBlend,
+      this.ledgeState === 'armClimb' ? 1 : 0,
+      this.ledgeState === 'armClimb' ? 24 : 14,
+      dt,
+    );
     const liveHorizSpeed = Math.hypot(this.moveVel.x, this.moveVel.z);
     this.sprintBlend = THREE.MathUtils.damp(
       this.sprintBlend,
-      isSprinting && (this.isGrounded || this.wallMode === 'wallRun') && liveHorizSpeed > mv.walkSpeed * 1.02
+      isSprinting &&
+        (this.isGrounded || this.wallMode === 'wallRun' || this.wallMode === 'wallRunUp') &&
+        (liveHorizSpeed > mv.walkSpeed * 1.02 || this.wallMode === 'wallRunUp')
         ? 1
         : 0,
       8.0,
@@ -1692,7 +2691,9 @@ export class PlayerKit {
     );
 
     const speedRatio = Math.min(1.45, liveHorizSpeed / mv.walkSpeed);
-    if (
+    if (this.wallMode === 'wallRunUp') {
+      this.walkPhase += dt * 14.5;
+    } else if (
       (this.isGrounded || this.wallMode === 'wallRun') &&
       !this.isSliding &&
       speedRatio > 0.04
@@ -1915,6 +2916,29 @@ export class PlayerKit {
         Math.sin(this.elapsed * 1.6) * 0.0036 * (1 - this.adsBlend * 0.55),
       this.playerPos.z + _vecB.z * camRightOff,
     );
+    // Mantle camera pitch-down so player sees both palms flat-planted & pressing as chest/knee come over!
+    const climbProg =
+      this.ledgeState === 'climb'
+        ? THREE.MathUtils.clamp(this.ledgeClimbTimer / this.ledgeClimbDuration, 0, 1)
+        : 0;
+    const mantleLookDown =
+      this.ledgeState === 'climb'
+        ? THREE.MathUtils.smoothstep(climbProg, 0.30, 0.62) *
+          (1 - THREE.MathUtils.smoothstep(climbProg, 0.80, 1.0))
+        : 0;
+    const climbCamPitch =
+      this.ledgeState === 'climb'
+        ? -0.56 * mantleLookDown -
+          0.035 * Math.sin(THREE.MathUtils.clamp(climbProg / 0.30, 0, 1) * Math.PI)
+        : this.ledgeState === 'hang'
+          ? -0.08
+          : 0;
+    const climbCamRoll =
+      this.ledgeState === 'climb'
+        ? Math.sin(THREE.MathUtils.clamp((climbProg - 0.18) / 0.56, 0, 1) * Math.PI * 2) *
+          0.024
+        : 0;
+
     this.camera.rotation.set(
       this.pitch +
         this.cameraPitchKick +
@@ -1922,6 +2946,10 @@ export class PlayerKit {
         handheldPitch +
         walkBobPitch +
         sprintForwardPitch +
+        this.jumpLoadCamPitch +
+        climbCamPitch +
+        this.armClimbCamPitch +
+        this.wallRunUpBlend * 0.042 +
         this.reloadCamPitch +
         this.swapCamPitch +
         this.swordCamPitch +
@@ -1934,6 +2962,8 @@ export class PlayerKit {
         handheldRoll +
         this.cameraRollKick +
         traumaRoll +
+        climbCamRoll +
+        this.armClimbCamRoll +
         this.reloadCamRoll +
         this.swapCamRoll +
         this.swordCamRoll +
@@ -1941,19 +2971,34 @@ export class PlayerKit {
     );
 
     // -----------------------------------------------------------------------
-    // 6. FIRST-PERSON LEGS UPDATE
-    // Align lower-body yaw to wall tangent during wall-run/slide so looking
-    // down and toward the wall lets the player look straight across their hip
-    // at their legs striding/bracing along the wall.
+    // 6. FIRST-PERSON LEGS UPDATE (LEG VISIBILITY LAW)
+    // Keep lower-body yaw closely aligned with camera yaw (small ±0.15..0.32 rad
+    // cant only) so legs always trail behind-below and stay OUT of level views.
     // -----------------------------------------------------------------------
-    const desiredLegsYaw =
-      this.wallMode !== 'none'
-        ? Math.atan2(-this.wallTangentX, -this.wallTangentZ)
-        : this.yaw;
+    const wallCant =
+      this.wallMode === 'wallRun'
+        ? this.wallSide * 0.15
+        : this.wallMode === 'wallSlide'
+          ? this.wallSide * 0.18
+          : 0;
+    let desiredLegsYaw = this.yaw + wallCant;
+    if (
+      this.ledgeState === 'hang' ||
+      this.ledgeState === 'climb' ||
+      this.ledgeState === 'armClimb'
+    ) {
+      const wallYaw = Math.atan2(this.ledgeNormalX, this.ledgeNormalZ);
+      let dWall = wallYaw - this.yaw;
+      while (dWall > Math.PI) dWall -= Math.PI * 2;
+      while (dWall < -Math.PI) dWall += Math.PI * 2;
+      desiredLegsYaw = this.yaw + THREE.MathUtils.clamp(dWall, -0.32, 0.32);
+    }
     let yawDiff = desiredLegsYaw - this.legsYaw;
     while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
     while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-    this.legsYaw += yawDiff * (1 - Math.exp(-(this.wallMode !== 'none' ? 14 : 10) * dt));
+    this.legsYaw +=
+      yawDiff *
+      (1 - Math.exp(-(this.wallMode !== 'none' || this.ledgeState !== 'none' ? 14 : 11) * dt));
 
     this.legs.root.position.copy(this.feetPos);
     this.legs.root.rotation.set(0, this.legsYaw, 0);
@@ -1964,11 +3009,17 @@ export class PlayerKit {
       verticalVel: this.verticalVel,
       isGrounded: this.isGrounded,
       isSprinting,
+      jumpLoad01: this.jumpLoadBlend,
       crouchBlend: this.crouchBlend,
       groundSlideBlend: this.slideBlend,
       wallRunBlend: this.wallRunBlend,
+      wallRunUpBlend: this.wallRunUpBlend,
       wallSlideBlend: this.wallSlideBlend,
       wallSide: this.wallSide,
+      ledgeBlend: this.ledgeBlend,
+      ledgeClimbProgress: climbProg,
+      armClimbBlend: this.armClimbBlend,
+      armClimbPhase: this.armClimbPhase,
       stridePhase: this.walkPhase,
       eyeHeight: this.playerEyeHeight,
     });
@@ -2300,13 +3351,25 @@ export class PlayerKit {
       this.pistol9mm.updateLeds?.(this.ammo, this.maxAmmo, this.isReloading, this.elapsed);
     }
 
-    const parkourBlend = Math.max(this.wallRunBlend, this.wallSlideBlend);
+    const parkourBlend = Math.max(
+      this.wallRunBlend,
+      this.wallRunUpBlend,
+      this.wallSlideBlend,
+    );
+    const isLedgeActive =
+      this.ledgeState === 'hang' ||
+      this.ledgeState === 'climb' ||
+      this.ledgeBlend > 0.02;
+    const isArmClimbActive =
+      this.ledgeState === 'armClimb' || this.armClimbBlend > 0.02;
     const busy =
       this.isReloading ||
       this.pendingWeaponId !== null ||
       this.swordSwingActive ||
       this.quickMeleeActive ||
       this.shotgunPumpTimer >= 0 ||
+      isLedgeActive ||
+      isArmClimbActive ||
       (isUnarmed && parkourBlend > 0.05);
 
     this.hands.updateAliveMotion(
@@ -2319,43 +3382,10 @@ export class PlayerKit {
       Math.min(1, speedRatio + rawTurnActivity + this.slideBlend + parkourBlend),
     );
 
-    // Unarmed parkour hand poses only — armed stances always keep both hands on the weapon
-    if (isUnarmed && parkourBlend > 0.01 && this.wallSide !== 0 && !this.isReloading && !this.pendingWeaponId) {
-      this.hands.setWallParkourPose({
-        blend: parkourBlend,
-        mode:
-          this.wallSlideBlend > this.wallRunBlend ? 'wallSlide' : 'wallRun',
-        wallSide: this.wallSide,
-        runProgress01: THREE.MathUtils.clamp(
-          this.wallRunTimer / wr.maxDurationSec,
-          0,
-          1,
-        ),
-        slideSpeed01: THREE.MathUtils.clamp(
-          Math.max(0, -this.verticalVel) / wr.slideTerminalSpeed,
-          0,
-          1,
-        ),
-        stridePhase: this.walkPhase,
-        contactPulse: this.wallContactPulse,
-        elapsed: this.elapsed,
-        dt,
-      });
-    } else if (!busy && !this.isReloading && !this.pendingWeaponId) {
-      // Smoothly return hands to rest pose after dismount
-      this.hands.getLeftHandRestPose(this.leftHandRestPos, this.leftHandRestQuat);
-      this.hands.leftHandGroup.position.lerp(this.leftHandRestPos, 1 - Math.exp(-14 * dt));
-      this.hands.leftHandGroup.quaternion.slerp(this.leftHandRestQuat, 1 - Math.exp(-14 * dt));
-      if (isUnarmed) {
-        this.hands.getRightHandRestPose(_vecC, _quatB);
-        this.hands.rightHandGroup.position.lerp(_vecC, 1 - Math.exp(-14 * dt));
-        this.hands.rightHandGroup.quaternion.slerp(_quatB, 1 - Math.exp(-14 * dt));
-      }
-      this.hands.resetLeftElbowPose();
-      this.hands.resetRightElbowPose();
-    }
-
-    // Per-weapon wall-run / slide weapon pivot shift + flashlight wall sweep
+    // Compute weaponPivot transform FIRST so camera.updateMatrixWorld(true) gives
+    // exact world <-> weaponPivot local conversion for world-locked climbing hands!
+    // TILT LAW (Lotty, Nov 27, 2026): Gun & hands tilt 1:1 with the camera
+    // (wallPivotRoll = 0 so weaponPivot inherits camera.rotation.z directly).
     const adsSmooth =
       this.adsBlend * this.adsBlend * (3 - 2 * this.adsBlend);
     const hipX = isSword ? 0.145 : isFlashlight ? 0.132 : isUnarmed ? 0 : 0.112;
@@ -2371,58 +3401,408 @@ export class PlayerKit {
           : -0.05;
     const adsZ = isPistol ? -0.22 : isShotgun ? -0.25 : -0.24;
 
-    // When wall is on right (+1), angle weapon subtly inward away from wall; heavier lag on shotguns
     const weightLag = isShotgun ? 1.35 : isSword ? 0.9 : 1.0;
     const wallPivotX =
-      parkourBlend *
-      (this.wallSide === 1 ? -0.042 : 0.022) *
+      (this.wallSlideBlend *
+        (this.wallSide === 1 ? -0.042 : this.wallSide === -1 ? 0.022 : 0) +
+        this.wallRunBlend *
+          (this.wallSide === 1 ? -0.024 : this.wallSide === -1 ? 0.016 : 0)) *
       (1 - adsSmooth) *
       (isUnarmed ? 0 : 1);
     const wallPivotY =
       parkourBlend *
-      (-0.018 * this.wallSlideBlend - Math.abs(Math.sin(this.walkPhase)) * 0.012 * this.wallRunBlend) *
+      (-0.014 * this.wallSlideBlend - Math.abs(Math.sin(this.walkPhase)) * 0.011 * this.wallRunBlend) *
       weightLag *
       (1 - adsSmooth);
-    const wallPivotRoll =
-      parkourBlend *
-      (-this.wallSide * 0.14 * weightLag) *
-      (1 - adsSmooth * 0.8);
-    // Flashlight sweeps across the wall surface dynamically
+    const wallPivotZ =
+      -0.016 * this.wallSlideBlend * (1 - adsSmooth) * (isUnarmed ? 0 : 1);
+    const wallPivotRoll = 0; // TILT LAW: Zero counter-roll vs camera
     const flashlightWallSweepYaw =
-      isFlashlight && parkourBlend > 0.01
-        ? parkourBlend * (this.wallSide * -0.38 + Math.sin(this.elapsed * 3.4) * 0.16)
+      isFlashlight && parkourBlend > 0.01 && this.wallSide !== 0
+        ? parkourBlend * (this.wallSide * -0.32 + Math.sin(this.elapsed * 3.4) * 0.14)
         : 0;
 
+    // Center weaponPivot cleanly when grabbing/climbing a ledge or climb wall so both hands grip straight ahead
+    const ledgeCenterMask = 1 - Math.max(this.ledgeBlend, this.armClimbBlend);
     this.weaponPivot.position.set(
-      THREE.MathUtils.lerp(hipX, adsX, adsSmooth) +
+      (THREE.MathUtils.lerp(hipX, adsX, adsSmooth) +
         this.swayX +
         swapPosX +
         swordPosX +
-        wallPivotX,
-      THREE.MathUtils.lerp(hipY, adsY, adsSmooth) +
+        wallPivotX) *
+        ledgeCenterMask,
+      (THREE.MathUtils.lerp(hipY, adsY, adsSmooth) +
         this.swayY +
         reloadPosY +
         swapPosY +
         swordPosY +
         wallPivotY +
-        Math.sin(this.elapsed * 1.8) * 0.0024 * (1 - adsSmooth * 0.72),
-      THREE.MathUtils.lerp(hipZ, adsZ, adsSmooth) +
+        Math.sin(this.elapsed * 1.8) * 0.0024 * (1 - adsSmooth * 0.72)) *
+        ledgeCenterMask,
+      (THREE.MathUtils.lerp(hipZ, adsZ, adsSmooth) +
         this.recoilKickZ +
         swapPosZ +
-        swordPosZ,
+        swordPosZ +
+        wallPivotZ) *
+        ledgeCenterMask,
     );
 
     this.weaponPivot.rotation.order = 'YXZ';
     this.weaponPivot.rotation.set(
-      this.recoilPitch + this.swayY * 1.3 + reloadRotX + swapRotX + swordRotX,
-      -this.swayX * 1.6 + swapRotY + swordRotY + flashlightWallSweepYaw,
-      this.recoilRoll -
+      (this.recoilPitch + this.swayY * 1.3 + reloadRotX + swapRotX + swordRotX) *
+        ledgeCenterMask,
+      (-this.swayX * 1.6 + swapRotY + swordRotY + flashlightWallSweepYaw) *
+        ledgeCenterMask,
+      (this.recoilRoll -
         this.swayX * 2.4 +
         reloadRotZ +
         swapRotZ +
         swordRotZ +
-        wallPivotRoll,
+        wallPivotRoll) *
+        ledgeCenterMask,
     );
+
+    this.camera.updateMatrixWorld(true);
+
+    const exactSurfaceDepthM = Math.max(
+      0.26,
+      (this.camera.position.x - this.ledgeContactX) * this.ledgeNormalX +
+        (this.camera.position.z - this.ledgeContactZ) * this.ledgeNormalZ,
+    );
+
+    const convertWorldHandToPivotLocal = (
+      worldPos: THREE.Vector3,
+      worldFwd: THREE.Vector3,
+      worldUpHint: THREE.Vector3,
+      invPivotMat: THREE.Matrix4,
+      invPivotQuat: THREE.Quaternion,
+      outLocalPos: THREE.Vector3,
+      outLocalQuat: THREE.Quaternion,
+    ) => {
+      outLocalPos.copy(worldPos).applyMatrix4(invPivotMat);
+      _vecF.copy(worldFwd).normalize(); // +Z_local = fingers forward
+      _vecE.crossVectors(worldUpHint, _vecF);
+      if (_vecE.lengthSq() < 1e-6) _vecE.set(1, 0, 0);
+      _vecE.normalize(); // +X_local
+      _vecG.crossVectors(_vecF, _vecE).normalize(); // +Y_local = knuckles (palm = -Y_local)
+      _matB.makeBasis(_vecE, _vecG, _vecF);
+      _quatD.setFromRotationMatrix(_matB);
+      outLocalQuat.multiplyQuaternions(invPivotQuat, _quatD);
+    };
+
+    if (isArmClimbActive && isUnarmed) {
+      _matA.copy(this.weaponPivot.matrixWorld).invert();
+      this.weaponPivot.getWorldQuaternion(_quatC).invert();
+
+      const intoX = -this.ledgeNormalX;
+      const intoZ = -this.ledgeNormalZ;
+      const rightX = this.ledgeNormalZ;
+      const rightZ = -this.ledgeNormalX;
+
+      const RUNG_STEP = 0.62;
+      const rungYAt = (k: number) =>
+        Math.min(
+          this.ledgeBoxTop - 0.015,
+          this.armClimbBoxBot + 0.75 + Math.max(0, k) * RUNG_STEP,
+        );
+
+      const stepAbs = this.armClimbBaseStep + this.armClimbStep;
+      const stepIdx = Math.floor(stepAbs);
+      const frac = stepAbs - stepIdx;
+      // pullSide = 1 -> Right pulls on rung(stepIdx + 1) while Left reaches rung(stepIdx) -> rung(stepIdx + 2)
+      // pullSide = -1 -> Left pulls on rung(stepIdx + 1) while Right reaches rung(stepIdx) -> rung(stepIdx + 2)
+      const pullSide: -1 | 1 = ((stepIdx % 2) + 2) % 2 === 0 ? 1 : -1;
+
+      const solveArmClimbSide = (
+        sideSign: -1 | 1,
+        outLocalPos: THREE.Vector3,
+        outLocalQuat: THREE.Quaternion,
+      ): { curl: number; splay: number; pullLoad: number } => {
+        const isPullingArm = sideSign === pullSide;
+        let worldY: number;
+        let outOff: number;
+        let latOff: number;
+        let fwdPitchBias = 0;
+        let curl: number;
+        let splay: number;
+        let pullLoad = 0;
+
+        if (isPullingArm) {
+          // LOAD (0..0.18) -> PULL one-arm row (0.18..0.86) -> HOLD (0.86..1.00)
+          worldY = rungYAt(stepIdx + 1) - 0.032;
+          if (frac < 0.18) {
+            const lT = THREE.MathUtils.smoothstep(frac, 0, 0.18);
+            pullLoad = THREE.MathUtils.lerp(0.28, 0.62, lT);
+            outOff = THREE.MathUtils.lerp(0.076, 0.084, lT);
+            fwdPitchBias = lT * 0.16;
+          } else if (frac < 0.86) {
+            const pT = THREE.MathUtils.smoothstep(frac, 0.18, 0.86);
+            pullLoad = 0.62 + Math.sin(pT * Math.PI * 0.78) * 0.38;
+            outOff = 0.084 + Math.sin(pT * Math.PI) * 0.014;
+            fwdPitchBias = 0.16 + pT * 0.38;
+          } else {
+            const hT = THREE.MathUtils.smoothstep(frac, 0.86, 1.0);
+            pullLoad = THREE.MathUtils.lerp(0.55, 0.25, hT);
+            outOff = THREE.MathUtils.lerp(0.084, 0.076, hT);
+            fwdPitchBias = THREE.MathUtils.lerp(0.54, 0.24, hT);
+          }
+          latOff = sideSign * 0.19;
+          curl = 0.94;
+          splay = 0.24;
+        } else {
+          // OPPOSITE ARM: HOLD rung(i) during Load -> REACH visibly UP into center frame -> SPREAD & WRAP rung(i+2)
+          const rStartY = rungYAt(stepIdx) - 0.032;
+          const rEndY = rungYAt(stepIdx + 2) - 0.032;
+          if (frac < 0.18) {
+            worldY = rStartY;
+            outOff = 0.076;
+            latOff = sideSign * 0.19;
+            curl = THREE.MathUtils.lerp(0.92, 0.68, frac / 0.18);
+            splay = THREE.MathUtils.lerp(0.26, 0.50, frac / 0.18);
+            pullLoad = 0.18 * (1 - frac / 0.18);
+          } else if (frac < 0.76) {
+            const rT = THREE.MathUtils.smoothstep(frac, 0.18, 0.76);
+            const swingOut = Math.sin(rT * Math.PI);
+            worldY = THREE.MathUtils.lerp(rStartY, rEndY, rT);
+            // Swing hand outward toward camera & slightly inward so player clearly sees hand reaching up in frame!
+            outOff = 0.078 + swingOut * 0.145;
+            latOff = sideSign * (0.19 - swingOut * 0.055);
+            fwdPitchBias = -swingOut * 0.12;
+            curl = THREE.MathUtils.lerp(0.28, 0.08, Math.sin(rT * Math.PI * 0.65));
+            splay = 0.96;
+            pullLoad = 0.05;
+          } else {
+            // PLANT & WRAP on rung(i+2): 0.76..0.88 spread open contact, 0.88..1.00 wrap fingers around rung!
+            const wT = THREE.MathUtils.smoothstep(frac, 0.76, 1.0);
+            worldY = rEndY;
+            outOff = THREE.MathUtils.lerp(0.088, 0.076, wT);
+            latOff = sideSign * 0.19;
+            const wrapT = THREE.MathUtils.smoothstep(frac, 0.86, 1.0);
+            curl = THREE.MathUtils.lerp(0.10, 0.94, wrapT);
+            splay = THREE.MathUtils.lerp(0.96, 0.24, wrapT);
+            pullLoad = wrapT * 0.28;
+          }
+        }
+
+        _vecC.set(
+          this.armClimbContactX + rightX * latOff + this.ledgeNormalX * outOff,
+          Math.min(worldY, this.ledgeBoxTop - 0.015),
+          this.armClimbContactZ + rightZ * latOff + this.ledgeNormalZ * outOff,
+        );
+
+        // Near wall summit lip, tilt fingers smoothly over the top rim
+        const topRimFrac = THREE.MathUtils.smoothstep(
+          _vecC.y,
+          this.ledgeBoxTop - 0.08,
+          this.ledgeBoxTop - 0.015,
+        );
+        const intoAmt = THREE.MathUtils.clamp(0.42 + fwdPitchBias + topRimFrac * 0.28, 0.22, 0.92);
+        const upAmt = THREE.MathUtils.clamp(0.88 - fwdPitchBias * 0.45 - topRimFrac * 0.30, 0.35, 0.96);
+        _vecD.set(intoX * intoAmt + rightX * (-sideSign * 0.08), upAmt, intoZ * intoAmt + rightZ * (-sideSign * 0.08));
+        _vecB.set(
+          this.ledgeNormalX,
+          0.16 + fwdPitchBias * 0.45 + topRimFrac * 0.45,
+          this.ledgeNormalZ,
+        );
+
+        convertWorldHandToPivotLocal(
+          _vecC,
+          _vecD,
+          _vecB,
+          _matA,
+          _quatC,
+          outLocalPos,
+          outLocalQuat,
+        );
+        return { curl, splay, pullLoad };
+      };
+
+      const lRes = solveArmClimbSide(-1, _posLTarget, _quatLTarget);
+      const rRes = solveArmClimbSide(1, _posRTarget, _quatRTarget);
+
+      this.hands.setArmClimbPose({
+        blend: this.armClimbBlend,
+        climbPhase: this.armClimbPhase,
+        surfaceDepthM: exactSurfaceDepthM,
+        climbDir: this.armClimbDir,
+        elapsed: this.elapsed,
+        dt,
+        leftTargetPos: _posLTarget,
+        leftTargetQuat: _quatLTarget,
+        rightTargetPos: _posRTarget,
+        rightTargetQuat: _quatRTarget,
+        leftGripCurl: lRes.curl,
+        rightGripCurl: rRes.curl,
+        leftSplay: lRes.splay,
+        rightSplay: rRes.splay,
+        leftPullLoad: lRes.pullLoad,
+        rightPullLoad: rRes.pullLoad,
+      });
+    } else if (isLedgeActive && isUnarmed) {
+      _matA.copy(this.weaponPivot.matrixWorld).invert();
+      this.weaponPivot.getWorldQuaternion(_quatC).invert();
+
+      const intoX = -this.ledgeNormalX;
+      const intoZ = -this.ledgeNormalZ;
+      const rightX = this.ledgeNormalZ;
+      const rightZ = -this.ledgeNormalX;
+      const isHangPhase = this.ledgeState === 'hang';
+      const uClimb = this.ledgeState === 'climb' ? climbProg : isHangPhase ? 0 : 1;
+      const hangSway = isHangPhase ? Math.sin(this.elapsed * 2.3) * 0.004 : 0;
+
+      const solveWorldLedgeHand = (
+        armU: number,
+        sideSign: -1 | 1,
+        outLocalPos: THREE.Vector3,
+        outLocalQuat: THREE.Quaternion,
+      ): { curl: number; splay: number } => {
+        let intoDist: number;
+        let latDist: number;
+        let worldY: number;
+        let fwdX: number;
+        let fwdY: number;
+        let fwdZ: number;
+        let upHintX = 0;
+        const upHintY = 1;
+        let upHintZ = 0;
+        let curl: number;
+        let splay: number;
+
+        if (isHangPhase || armU < 0.24) {
+          // BEAT 1 (REACH & WRAP LIP): wrist rests just above edge; curled fingers wrap OUTSIDE lip (intoDist = 0.015) so fingertips NEVER clip inside solid box!
+          const t = isHangPhase ? 0 : THREE.MathUtils.smoothstep(armU, 0, 0.24);
+          intoDist = THREE.MathUtils.lerp(0.015, 0.055, t);
+          latDist = sideSign * THREE.MathUtils.lerp(0.21, 0.195, t) + hangSway;
+          worldY = this.ledgeBoxTop + THREE.MathUtils.lerp(0.044, 0.042, t);
+          const fwdBase = THREE.MathUtils.lerp(0.95, 0.90, t);
+          const inSwing = -sideSign * (0.14 * t);
+          fwdX = intoX * fwdBase + rightX * inSwing;
+          fwdY = THREE.MathUtils.lerp(-0.18, -0.10, t);
+          fwdZ = intoZ * fwdBase + rightZ * inSwing;
+          curl = isHangPhase ? 0.92 : THREE.MathUtils.lerp(0.24, 0.92, t);
+          splay = isHangPhase ? 0.34 : THREE.MathUtils.lerp(0.90, 0.32, t);
+        } else if (armU < 0.52) {
+          // BEAT 2 & 3 (LOAD & PULL ROW): uncurl onto ledge top as elbows drive down & chest rises above lip
+          const t = THREE.MathUtils.smoothstep(armU, 0.24, 0.52);
+          intoDist = THREE.MathUtils.lerp(0.055, 0.165, t);
+          latDist = sideSign * THREE.MathUtils.lerp(0.195, 0.185, t);
+          worldY = this.ledgeBoxTop + THREE.MathUtils.lerp(0.042, 0.044, t);
+          const fwdBase = THREE.MathUtils.lerp(0.90, 0.96, t);
+          const inSwing = -sideSign * THREE.MathUtils.lerp(0.14, 0.18, t);
+          fwdX = intoX * fwdBase + rightX * inSwing;
+          fwdY = THREE.MathUtils.lerp(-0.10, -0.14, t);
+          fwdZ = intoZ * fwdBase + rightZ * inSwing;
+          const openT = THREE.MathUtils.smoothstep(armU, 0.36, 0.52);
+          curl = THREE.MathUtils.lerp(0.92, 0.05, openT);
+          splay = THREE.MathUtils.lerp(0.32, 0.78, openT);
+        } else {
+          // BEAT 4 (FLAT PALM MANTLE & LOCKOUT PRESS -> PUSH-OFF):
+          // Both palms sit FLUSH on top of ledge (worldY = ledgeBoxTop + 0.042, flat fingers curl=0.04) while elbows press down & lock out!
+          const t = THREE.MathUtils.smoothstep(Math.min(armU, 0.82), 0.52, 0.82);
+          intoDist = THREE.MathUtils.lerp(0.165, 0.255, t);
+          latDist = sideSign * THREE.MathUtils.lerp(0.185, 0.215, t);
+          worldY = this.ledgeBoxTop + 0.042;
+          const fwdBase = THREE.MathUtils.lerp(0.96, 0.92, t);
+          const inSwing = -sideSign * THREE.MathUtils.lerp(0.18, 0.08, t);
+          fwdX = intoX * fwdBase + rightX * inSwing;
+          // Angle fingers downward slightly against top surface as chest rises vertically over palms
+          fwdY = THREE.MathUtils.lerp(-0.14, -0.32, t);
+          fwdZ = intoZ * fwdBase + rightZ * inSwing;
+          const subtleSup = sideSign * 0.14 * Math.sin(t * Math.PI);
+          upHintX = rightX * subtleSup;
+          upHintZ = rightZ * subtleSup;
+          curl = 0.04;
+          splay = 0.78;
+        }
+
+        _vecC.set(
+          this.ledgeContactX + intoX * intoDist + rightX * latDist,
+          worldY,
+          this.ledgeContactZ + intoZ * intoDist + rightZ * latDist,
+        );
+        _vecD.set(fwdX, fwdY, fwdZ);
+        _vecB.set(upHintX, upHintY, upHintZ);
+
+        convertWorldHandToPivotLocal(
+          _vecC,
+          _vecD,
+          _vecB,
+          _matA,
+          _quatC,
+          outLocalPos,
+          outLocalQuat,
+        );
+        return { curl, splay };
+      };
+
+      const uL = THREE.MathUtils.clamp((uClimb - 0.025) / 0.975, 0, 1);
+      const uR = THREE.MathUtils.clamp(uClimb / 0.975, 0, 1);
+      const lHand = solveWorldLedgeHand(uL, -1, _posLTarget, _quatLTarget);
+      const rHand = solveWorldLedgeHand(uR, 1, _posRTarget, _quatRTarget);
+
+      this.hands.setLedgeGrabPose({
+        blend: this.ledgeBlend,
+        phase: isHangPhase ? 'hang' : 'climb',
+        climbProgress01: uClimb,
+        surfaceDepthM: exactSurfaceDepthM,
+        ledgeOffsetY: this.ledgeBoxTop - this.camera.position.y,
+        elapsed: this.elapsed,
+        dt,
+        leftTargetPos: _posLTarget,
+        leftTargetQuat: _quatLTarget,
+        rightTargetPos: _posRTarget,
+        rightTargetQuat: _quatRTarget,
+        leftGripCurl: lHand.curl,
+        rightGripCurl: rHand.curl,
+        leftSplay: lHand.splay,
+        rightSplay: rHand.splay,
+      });
+    } else if (
+      parkourBlend > 0.01 &&
+      (this.wallSide !== 0 || this.wallRunUpBlend > 0.01) &&
+      !this.isReloading &&
+      !this.pendingWeaponId &&
+      !this.swordSwingActive &&
+      !this.quickMeleeActive
+    ) {
+      this.hands.setWallParkourPose({
+        blend: parkourBlend,
+        mode:
+          this.wallRunUpBlend > Math.max(this.wallRunBlend, this.wallSlideBlend)
+            ? 'wallRunUp'
+            : this.wallSlideBlend > this.wallRunBlend
+              ? 'wallSlide'
+              : 'wallRun',
+        wallSide: this.wallSide,
+        runProgress01: THREE.MathUtils.clamp(
+          this.wallRunTimer / wr.maxDurationSec,
+          0,
+          1,
+        ),
+        slideSpeed01: THREE.MathUtils.clamp(
+          Math.max(0, -this.verticalVel) / wr.slideTerminalSpeed,
+          0,
+          1,
+        ),
+        stridePhase: this.walkPhase,
+        contactPulse: this.wallContactPulse,
+        wallSurfaceDistM: this.wallSurfaceDistM,
+        elapsed: this.elapsed,
+        dt,
+      });
+    } else if (!busy && !this.isReloading && !this.pendingWeaponId) {
+      // Smoothly return hands to rest pose after dismount
+      this.hands.getLeftHandRestPose(this.leftHandRestPos, this.leftHandRestQuat);
+      this.hands.leftHandGroup.position.lerp(this.leftHandRestPos, 1 - Math.exp(-14 * dt));
+      this.hands.leftHandGroup.quaternion.slerp(this.leftHandRestQuat, 1 - Math.exp(-14 * dt));
+      if (isUnarmed) {
+        this.hands.getRightHandRestPose(_vecC, _quatB);
+        this.hands.rightHandGroup.position.lerp(_vecC, 1 - Math.exp(-14 * dt));
+        this.hands.rightHandGroup.quaternion.slerp(_quatB, 1 - Math.exp(-14 * dt));
+      }
+      this.hands.resetLeftElbowPose(dt);
+      this.hands.resetRightElbowPose(dt);
+    }
 
     // Sync dynamic flashlight SpotLight
     this.camera.updateMatrixWorld(true);

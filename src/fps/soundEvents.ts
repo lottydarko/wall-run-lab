@@ -26,6 +26,11 @@ export const PLAYER_KIT_SOUND_EVENTS = [
   'wall_leap',
   'slide_bounce_jump',
   'wall_dismount',
+  'ledge_grab',
+  'ledge_climb',
+  'ledge_drop',
+  'arm_climb_rung',
+  'wall_run_up',
 ] as const;
 
 export type PlayerSoundEventName = (typeof PLAYER_KIT_SOUND_EVENTS)[number];

@@ -10,6 +10,9 @@ export interface CourseTextureBundle {
   glassMap: THREE.CanvasTexture;
   steelMap: THREE.CanvasTexture;
   steelRoughness: THREE.CanvasTexture;
+  climbMap: THREE.CanvasTexture;
+  climbRoughness: THREE.CanvasTexture;
+  climbNormal: THREE.CanvasTexture;
   mountStripeMap: THREE.CanvasTexture;
   dispose: () => void;
 }
@@ -247,6 +250,36 @@ export function createCourseTextures(maxAnisotropy: number): CourseTextureBundle
   }
   const mountStripeMap = wrapTex(cMs, true, maxAnisotropy, 8, 1);
 
+  // 6. Climbable Hand-Over-Hand Grip Wall Panel Texture (ribbing + cyan/amber grip slats)
+  const [cClM, ctxClM] = makeCanvas(size, size);
+  const [cClR, ctxClR] = makeCanvas(size, size);
+  const clH = new Float32Array(size * size);
+
+  ctxClM.fillStyle = '#26303c';
+  ctxClM.fillRect(0, 0, size, size);
+  ctxClR.fillStyle = 'rgb(168,168,168)';
+  ctxClR.fillRect(0, 0, size, size);
+
+  for (let y = 0; y < size; y += 32) {
+    // Dark recessed handhold trough + illuminated cyan/amber grip ridge
+    ctxClM.fillStyle = '#141a21';
+    ctxClM.fillRect(0, y, size, 9);
+    ctxClM.fillStyle = y % 64 === 0 ? '#0ea5e9' : '#38bdf8';
+    ctxClM.fillRect(0, y + 9, size, 4);
+    ctxClR.fillStyle = 'rgb(110,110,110)';
+    ctxClR.fillRect(0, y + 8, size, 6);
+  }
+  for (let y = 0; y < size; y++) {
+    const inSlot = y % 32;
+    const h = inSlot < 9 ? -0.65 : inSlot < 14 ? 0.55 : 0;
+    for (let x = 0; x < size; x++) {
+      clH[y * size + x] = h + (rng() - 0.5) * 0.12;
+    }
+  }
+  const climbMap = wrapTex(cClM, true, maxAnisotropy, 2, 3);
+  const climbRoughness = wrapTex(cClR, false, maxAnisotropy, 2, 3);
+  const climbNormal = wrapTex(heightsToNormal(clH, size, 2.0), false, maxAnisotropy, 2, 3);
+
   return {
     concreteMap,
     concreteRoughness,
@@ -257,6 +290,9 @@ export function createCourseTextures(maxAnisotropy: number): CourseTextureBundle
     glassMap,
     steelMap,
     steelRoughness,
+    climbMap,
+    climbRoughness,
+    climbNormal,
     mountStripeMap,
     dispose() {
       concreteMap.dispose();
@@ -268,6 +304,9 @@ export function createCourseTextures(maxAnisotropy: number): CourseTextureBundle
       glassMap.dispose();
       steelMap.dispose();
       steelRoughness.dispose();
+      climbMap.dispose();
+      climbRoughness.dispose();
+      climbNormal.dispose();
       mountStripeMap.dispose();
     },
   };

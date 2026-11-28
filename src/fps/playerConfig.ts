@@ -14,6 +14,14 @@ export interface PlayerKitConfig {
     airDrag: number;
     gravity: number;
     jumpVelocity: number;
+    /** Athletic knee-bend anticipation load duration before launch (seconds) */
+    jumpLoadDuration: number;
+    /** Camera downward bend dip while loading jump (meters) */
+    jumpLoadEyeDip: number;
+    /** Exponential gravity multiplier ramp rate after passing jump apex */
+    fallGravityExpRate: number;
+    /** Maximum gravity multiplier during fast fall back to ground height */
+    fallGravityMaxMult: number;
     footstepDistanceWalk: number;
     footstepDistanceSprint: number;
   };
@@ -66,6 +74,8 @@ export interface PlayerKitConfig {
     leapUpVelocity: number;
     /** Forward tangent boost added on wall-run leap */
     leapForwardBoost: number;
+    /** Momentary spring-load coil duration (s) before exploding laterally off wall */
+    leapLoadDuration: number;
     /** Wall-slide gravity acceleration downward (m/s²) */
     slideGravity: number;
     /** Max downward slide terminal speed (m/s) */
@@ -88,6 +98,14 @@ export interface PlayerKitConfig {
     fovBonusDeg: number;
     /** Cooldown before re-mounting the exact same wall face (seconds); 0 for other walls */
     sameWallCooldownSec: number;
+    /** Maximum wall height above feet (meters) eligible for vertical wall run-up to reach a ledge */
+    runUpMaxHeightM: number;
+    /** Initial upward velocity impulse on starting a wall run-up (m/s) */
+    runUpInitVel: number;
+    /** Maximum duration of a vertical wall run-up before gravity reclaims or arm-climb engages (seconds) */
+    runUpDurationSec: number;
+    /** Upward-and-backwards kick velocity when jumping off a wall run-up or arm climb (m/s) */
+    runUpKickBackSpeed: number;
   };
   camera: {
     hipFov: number;
@@ -151,35 +169,39 @@ export const DEFAULT_PLAYER_CONFIG: PlayerKitConfig = {
     standEyeHeight: 1.66,
     crouchEyeHeight: 1.06,
     slideEyeHeight: 0.78,
-    walkSpeed: 5.4,
-    sprintSpeed: 9.2,
+    walkSpeed: 5.6,
+    sprintSpeed: 9.8,
     crouchSpeed: 3.1,
     crouchAdsSpeed: 2.3,
     adsSpeed: 3.8,
-    groundAccel: 14.5,
+    groundAccel: 15.0,
     groundDecel: 12.0,
-    airAccel: 5.2,
-    airDrag: 0.65,
-    gravity: 20.5,
-    jumpVelocity: 6.9,
+    airAccel: 6.4,
+    airDrag: 0.22,
+    gravity: 21.0,
+    jumpVelocity: 10.9,
+    jumpLoadDuration: 0.085,
+    jumpLoadEyeDip: 0.17,
+    fallGravityExpRate: 2.35,
+    fallGravityMaxMult: 2.45,
     footstepDistanceWalk: 1.65,
     footstepDistanceSprint: 2.25,
   },
   slide: {
     boostMultiplier: 1.24,
-    minBoostSpeed: 10.6,
-    maxSpeed: 13.8,
+    minBoostSpeed: 10.8,
+    maxSpeed: 14.2,
     minEntrySpeed: 6.4,
     duration: 0.92,
     surgeDuration: 0.24,
-    surgeHoldSpeed: 11.4,
+    surgeHoldSpeed: 11.6,
     drag: 2.8,
     minCommitTime: 0.18,
     minEndSpeed: 3.4,
     cooldown: 0.45,
     steerRate: 4.5,
-    hopSpeedRetention: 1.02,
-    hopJumpVelocity: 7.4,
+    hopSpeedRetention: 1.05,
+    hopJumpVelocity: 11.4,
     fovBonus: 6.5,
     sprintFovBonus: 4.0,
     cameraPitch: -0.045,
@@ -191,26 +213,31 @@ export const DEFAULT_PLAYER_CONFIG: PlayerKitConfig = {
     mountReachM: 0.42,
     playerRadiusM: 0.42,
     maxDurationSec: 4.0,
-    mountSpeedBoost: 1.12,
-    minRunSpeed: 9.6,
-    maxRunSpeed: 12.6,
-    speedDecayPerSec: 0.55,
-    wallGravity: 1.45,
-    mountUpCarry: 2.1,
-    leapOutwardSpeed: 6.4,
-    leapUpVelocity: 7.1,
-    leapForwardBoost: 1.2,
+    mountSpeedBoost: 1.14,
+    minRunSpeed: 10.2,
+    maxRunSpeed: 13.6,
+    speedDecayPerSec: 0.45,
+    wallGravity: 1.35,
+    mountUpCarry: 2.2,
+    leapOutwardSpeed: 10.6,
+    leapUpVelocity: 9.1,
+    leapForwardBoost: 3.0,
+    leapLoadDuration: 0.075,
     slideGravity: 7.4,
     slideTerminalSpeed: 7.2,
     slideTangentDrag: 2.1,
-    slideBounceUpBase: 9.8,
-    slideBounceDownConversion: 0.36,
-    slideBounceOutwardSpeed: 7.2,
-    slideBounceForwardSpeed: 7.4,
+    slideBounceUpBase: 10.6,
+    slideBounceDownConversion: 0.38,
+    slideBounceOutwardSpeed: 9.0,
+    slideBounceForwardSpeed: 8.6,
     cameraRollRad: 0.22, // ~12.6 degrees crisp wall tilt
     slideCameraRollRad: 0.13, // ~7.5 degrees hang-off tilt
     fovBonusDeg: 6.0,
     sameWallCooldownSec: 0.4,
+    runUpMaxHeightM: 4.5,
+    runUpInitVel: 6.8,
+    runUpDurationSec: 0.92,
+    runUpKickBackSpeed: 6.4,
   },
   camera: {
     hipFov: 74,

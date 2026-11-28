@@ -9,6 +9,7 @@ export interface CourseBox {
   yawRad: number;
   pitchRad: number;
   runnable: boolean;
+  climbable?: boolean;
   materialKind: WallMaterialKind;
   mountBandY?: number;
   zoneLabel?: string;
@@ -45,6 +46,7 @@ function makeBox(
     yawDeg?: number;
     pitchDeg?: number;
     runnable?: boolean;
+    climbable?: boolean;
     material?: WallMaterialKind;
     mountBandY?: number;
     zoneLabel?: string;
@@ -59,6 +61,7 @@ function makeBox(
     yawRad,
     pitchRad,
     runnable: opts.runnable ?? false,
+    climbable: opts.climbable ?? false,
     materialKind: opts.material ?? 'concrete',
     mountBandY: opts.mountBandY,
     zoneLabel: opts.zoneLabel,
@@ -246,6 +249,91 @@ export function buildWallRunCourseSpec(): WallRunCourseSpec {
     makeBox('deck_return_bridge', 18.0, -0.6, -4, 26, 1.2, 12, {
       material: 'steel',
     }),
+
+    // -----------------------------------------------------------------------
+    // STAGE 5: DEDICATED ARM-CLIMB & WALL RUN-UP PROVING GROUND (WEST WING)
+    // -----------------------------------------------------------------------
+    makeBox('bridge_to_armclimb', -15.5, -0.6, -4, 20, 1.2, 8, {
+      material: 'steel',
+      zoneLabel: 'ARM-CLIMB WING ->',
+    }),
+    makeBox('deck_5_entry', -32.0, -0.6, -4, 14, 1.2, 16, {
+      material: 'steel',
+      zoneLabel: '06 · ARM-CLIMB PROVING GROUND',
+    }),
+
+    // 5A: Wall Run-Up Ledge Staircase (2.7m -> 6.1m -> 9.8m reachable walls)
+    makeBox('runup_5a_step1', -38.5, 1.35, -17.5, 7.2, 2.7, 5.2, {
+      runnable: true,
+      material: 'concrete',
+      mountBandY: 1.5,
+      zoneLabel: 'RUN-UP 2.7m',
+    }),
+    makeBox('runup_5a_step2', -38.5, 3.05, -26.5, 7.2, 6.1, 5.2, {
+      runnable: true,
+      material: 'brick',
+      mountBandY: 4.4,
+      zoneLabel: 'RUN-UP 3.4m STEP',
+    }),
+    makeBox('runup_5a_step3', -38.5, 4.9, -35.5, 7.2, 9.8, 5.2, {
+      runnable: true,
+      material: 'concrete',
+      mountBandY: 7.9,
+      zoneLabel: 'RUN-UP 3.7m CREST',
+    }),
+    makeBox('deck_5a_catwalk', -32.5, 10.4, -30.5, 10, 1.2, 14, {
+      material: 'steel',
+    }),
+
+    // 5B: Direct approach bridge + Vertical Hand-Over-Hand Climbable Tower (11.0m face)
+    makeBox('approach_5b_climb', -26.0, -0.6, -14.8, 5.6, 1.2, 6.2, {
+      material: 'steel',
+    }),
+    makeBox('climb_5b_tower', -26.0, 5.5, -18.5, 6.0, 11.0, 1.6, {
+      runnable: true,
+      climbable: true,
+      material: 'steel',
+      mountBandY: 3.5,
+      zoneLabel: 'HAND-OVER-HAND TOWER',
+    }),
+    makeBox('deck_5b_landing', -26.0, 10.4, -23.8, 8.5, 1.2, 9.2, {
+      material: 'steel',
+    }),
+
+    // 5C: Twin Climbable Traverse Walls & Hand-Over-Hand Chute
+    makeBox('climb_5c_traverse', -21.0, 13.0, -45.5, 1.6, 11.5, 22, {
+      runnable: true,
+      climbable: true,
+      material: 'steel',
+      mountBandY: 11.5,
+      zoneLabel: 'ARM-CLIMB TRAVERSE',
+    }),
+    makeBox('climb_5d_counter', -31.5, 15.5, -67.5, 1.6, 13.0, 22, {
+      runnable: true,
+      climbable: true,
+      material: 'concrete',
+      mountBandY: 13.8,
+    }),
+    makeBox('climb_5e_summit_wall', -26.0, 16.5, -83.5, 8.6, 14.0, 1.6, {
+      runnable: true,
+      climbable: true,
+      material: 'steel',
+      mountBandY: 15.0,
+      zoneLabel: 'SUMMIT CHIMNEY',
+    }),
+    makeBox('deck_5_summit', -26.0, 22.9, -90.5, 13, 1.2, 13, {
+      material: 'steel',
+      zoneLabel: 'ARM-CLIMB SUMMIT (+23.5m)',
+    }),
+
+    // Safety floor & ramp underneath Stage 5 so missed climbs recover cleanly
+    makeBox('deck_5_safety', -30.5, -3.2, -52.0, 28, 1.2, 98, {
+      material: 'concrete',
+    }),
+    makeBox('ramp_5_recovery', -32.0, -1.5, -14.5, 4.4, 0.8, 14, {
+      pitchDeg: 13,
+      material: 'steel',
+    }),
   ];
 
   const targets: CourseTargetPlate[] = [
@@ -257,6 +345,7 @@ export function buildWallRunCourseSpec(): WallRunCourseSpec {
     { id: 't6', position: new THREE.Vector3(1.2, 9.6, -220), yawRad: 0, radius: 0.75 },
     { id: 't7', position: new THREE.Vector3(41.4, 6.2, -156), yawRad: -Math.PI * 0.5, radius: 0.7 },
     { id: 't8', position: new THREE.Vector3(34.6, 5.5, -118), yawRad: Math.PI * 0.5, radius: 0.7 },
+    { id: 't9', position: new THREE.Vector3(-26.0, 25.2, -96), yawRad: 0, radius: 0.82 },
   ];
 
   const checkpoints: CourseCheckpoint[] = [
@@ -289,6 +378,12 @@ export function buildWallRunCourseSpec(): WallRunCourseSpec {
       label: '05 · Return Loop',
       position: new THREE.Vector3(38.0, 4.8, -186),
       yawRad: Math.PI,
+    },
+    {
+      id: 'cp_armclimb',
+      label: '06 · Arm-Climb Course',
+      position: new THREE.Vector3(-31.0, 0, 0),
+      yawRad: 0,
     },
   ];
 

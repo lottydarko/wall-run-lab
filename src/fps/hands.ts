@@ -31,7 +31,7 @@ export type ReloadHandPhase = 'magGrip' | 'overhandPinch' | 'shellFeed';
 export interface WallParkourPoseInput {
   /** 0 = grounded/air, 1 = active wall-run/slide blend */
   blend: number;
-  mode: 'none' | 'wallRun' | 'wallSlide';
+  mode: 'none' | 'wallRun' | 'wallSlide' | 'wallRunUp';
   /** -1 = wall on player's left, +1 = wall on player's right */
   wallSide: -1 | 0 | 1;
   /** Progress 0..1 along the 4-second wall run */
@@ -42,6 +42,57 @@ export interface WallParkourPoseInput {
   stridePhase: number;
   /** Transient contact/push-off impulse 0..1 */
   contactPulse: number;
+  /** Lateral distance from camera eye to wall surface in meters (for flush palm contact) */
+  wallSurfaceDistM?: number;
+  elapsed: number;
+  dt: number;
+}
+
+export interface LedgeGrabPoseInput {
+  blend: number;
+  phase: 'hang' | 'climb';
+  /** 0..1 progress along the mantle pull-up */
+  climbProgress01: number;
+  /** Exact camera-space forward depth from eye to ledge lip (meters) */
+  surfaceDepthM?: number;
+  /** Exact vertical delta from eye to ledge top (meters) */
+  ledgeOffsetY?: number;
+  /** Optional world-locked target pose for left hand in weaponPivot local space */
+  leftTargetPos?: THREE.Vector3;
+  leftTargetQuat?: THREE.Quaternion;
+  /** Optional world-locked target pose for right hand in weaponPivot local space */
+  rightTargetPos?: THREE.Vector3;
+  rightTargetQuat?: THREE.Quaternion;
+  /** Optional per-hand finger curl (0 = open, 1 = tight grip) and splay (0..1) */
+  leftGripCurl?: number;
+  rightGripCurl?: number;
+  leftSplay?: number;
+  rightSplay?: number;
+  elapsed: number;
+  dt?: number;
+}
+
+export interface ArmClimbPoseInput {
+  blend: number;
+  /** Continuous phase in radians driving alternating hand-over-hand climb */
+  climbPhase: number;
+  /** Exact camera-space distance from eye to climbable wall surface (meters) */
+  surfaceDepthM?: number;
+  /** -1..+1 active climb velocity direction */
+  climbDir?: number;
+  /** Optional world-locked target pose for left hand in weaponPivot local space */
+  leftTargetPos?: THREE.Vector3;
+  leftTargetQuat?: THREE.Quaternion;
+  /** Optional world-locked target pose for right hand in weaponPivot local space */
+  rightTargetPos?: THREE.Vector3;
+  rightTargetQuat?: THREE.Quaternion;
+  /** Optional per-hand finger curl, splay, and rowing load weight (0..1) */
+  leftGripCurl?: number;
+  rightGripCurl?: number;
+  leftSplay?: number;
+  rightSplay?: number;
+  leftPullLoad?: number;
+  rightPullLoad?: number;
   elapsed: number;
   dt: number;
 }
@@ -69,12 +120,12 @@ export interface RealisticHandsRig {
   ) => void;
   /** Dynamically bends the left articulated elbow joint during drinking, reaching, sword slashes, or tossing */
   setLeftElbowPose: (rx: number, ry: number, rz: number) => void;
-  /** Restores the left articulated elbow joint back to the active weapon stance bend */
-  resetLeftElbowPose: () => void;
+  /** Smoothly restores the left articulated elbow joint back to the active weapon stance bend */
+  resetLeftElbowPose: (dt?: number) => void;
   /** Dynamically bends the right articulated elbow joint during sword slashes & swings */
   setRightElbowPose: (rx: number, ry: number, rz: number) => void;
-  /** Restores the right articulated elbow joint back to the active weapon stance bend */
-  resetRightElbowPose: () => void;
+  /** Smoothly restores the right articulated elbow joint back to the active weapon stance bend */
+  resetRightElbowPose: (dt?: number) => void;
   setTriggerFingerCurl: (pull: number) => void;
   /** Smoothly blends left fingers from grip (0) to open/slide-pinch (1) during reload */
   setLeftHandReloadPose: (openBlend: number, slidePinchBlend: number) => void;
@@ -91,8 +142,12 @@ export interface RealisticHandsRig {
   ) => void;
   /** Crash dash-brace & flail pose: splays/clenches fingers dynamically across panic flail & dashboard push */
   setDashBracePose: (brace01: number, flailWave?: number) => void;
-  /** Per-weapon-class wall-run & wall-slide articulated hand + finger splay pose layer */
+  /** Per-weapon-class wall-run & wall-slide articulated hand + tandem elbow pose layer */
   setWallParkourPose: (input: WallParkourPoseInput) => void;
+  /** Two-handed ledge hang & mantle pull-up pose when grabbing building/platform edges */
+  setLedgeGrabPose: (input: LedgeGrabPoseInput) => void;
+  /** Hand-over-hand alternating wall climb pose with coordinated tandem elbows & flush rung contact */
+  setArmClimbPose: (input: ArmClimbPoseInput) => void;
   /** Drives organic wind ripples on the black leather jacket sleeves & cuff zippers without running gun idle fidgets */
   updateSleeveWindOnly: (dt: number, elapsed: number, windActivity?: number) => void;
   /** Drives organic living knuckle flex, recoil clench, and very active idle finger/thumb motion */
@@ -1839,6 +1894,140 @@ export function buildRealisticHands(
   let rightZipSwing = 0;
   let rightZipVel = 0;
 
+  // Cached zero-GC quaternions & scratch vectors for parkour / ledge / climb poses
+  const _leftWallPalmQuat = computeBasisQuat(
+    new THREE.Vector3(-0.08, 0.84, -0.53),
+    new THREE.Vector3(0.06, 0.53, 0.85),
+  );
+  const _rightWallPalmQuat = computeBasisQuat(
+    new THREE.Vector3(0.08, 0.84, -0.53),
+    new THREE.Vector3(-0.06, 0.53, -0.85),
+  );
+  // Top-surface grip: palms flat facing downward (-Y) onto the roof/platform top, fingers hooked over lip
+  const _leftLedgeQuat = computeBasisQuat(
+    new THREE.Vector3(0.10, -0.22, -0.97),
+    new THREE.Vector3(-0.98, -0.14, -0.07),
+  );
+  const _rightLedgeQuat = computeBasisQuat(
+    new THREE.Vector3(-0.10, -0.22, -0.97),
+    new THREE.Vector3(-0.98, 0.14, 0.07),
+  );
+  // Elbow-hoist phase: forearms tilt nearly horizontal across platform top so elbows press & heave torso up
+  const _leftElbowHoistQuat = computeBasisQuat(
+    new THREE.Vector3(0.22, 0.08, -0.97),
+    new THREE.Vector3(-0.94, 0.24, -0.22),
+  );
+  const _rightElbowHoistQuat = computeBasisQuat(
+    new THREE.Vector3(-0.22, 0.08, -0.97),
+    new THREE.Vector3(-0.94, -0.24, 0.22),
+  );
+  // Final palm push-off from the platform surface as character stands up
+  const _leftPushQuat = computeBasisQuat(
+    new THREE.Vector3(0.06, -0.58, -0.81),
+    new THREE.Vector3(-0.98, -0.16, 0.06),
+  );
+  const _rightPushQuat = computeBasisQuat(
+    new THREE.Vector3(-0.06, -0.58, -0.81),
+    new THREE.Vector3(-0.98, 0.16, -0.06),
+  );
+  const _leftClimbQuat = computeBasisQuat(
+    new THREE.Vector3(-0.04, 0.68, -0.73),
+    new THREE.Vector3(-0.98, -0.10, 0.12),
+  );
+  const _rightClimbQuat = computeBasisQuat(
+    new THREE.Vector3(0.04, 0.68, -0.73),
+    new THREE.Vector3(-0.98, 0.10, -0.12),
+  );
+  const _leftClimbReachQuat = computeBasisQuat(
+    new THREE.Vector3(-0.08, 0.86, -0.50),
+    new THREE.Vector3(-0.97, -0.06, 0.20),
+  );
+  const _rightClimbReachQuat = computeBasisQuat(
+    new THREE.Vector3(0.08, 0.86, -0.50),
+    new THREE.Vector3(-0.97, 0.06, -0.20),
+  );
+
+  const _pkPosA = new THREE.Vector3();
+  const _pkPosB = new THREE.Vector3();
+  const _pkPosC = new THREE.Vector3();
+  const _pkQuatA = new THREE.Quaternion();
+  const _pkQuatB = new THREE.Quaternion();
+  const _pkQuatC = new THREE.Quaternion();
+
+  const smoothElbL = new THREE.Vector3(-0.22, -0.18, 0.04);
+  const smoothElbR = new THREE.Vector3(0.22, -0.18, -0.04);
+  const velElbL = new THREE.Vector3();
+  const velElbR = new THREE.Vector3();
+
+  /**
+   * ELBOW TANDEM LAW (Lotty, Nov 27, 2026):
+   * Coordinates both arms' elbow pivots together as one smooth, time-coupled
+   * 2nd-order critically damped spring system (zero stiffness or snaps).
+   */
+  const driveTandemElbows = (
+    lx: number,
+    ly: number,
+    lz: number,
+    rx: number,
+    ry: number,
+    rz: number,
+    dt: number,
+    omega = 16,
+  ) => {
+    const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
+    const k = omega * omega;
+    const d = 2 * 0.90 * omega;
+
+    velElbL.x += ((lx - smoothElbL.x) * k - velElbL.x * d) * safeDt;
+    velElbL.y += ((ly - smoothElbL.y) * k - velElbL.y * d) * safeDt;
+    velElbL.z += ((lz - smoothElbL.z) * k - velElbL.z * d) * safeDt;
+    smoothElbL.x += velElbL.x * safeDt;
+    smoothElbL.y += velElbL.y * safeDt;
+    smoothElbL.z += velElbL.z * safeDt;
+
+    velElbR.x += ((rx - smoothElbR.x) * k - velElbR.x * d) * safeDt;
+    velElbR.y += ((ry - smoothElbR.y) * k - velElbR.y * d) * safeDt;
+    velElbR.z += ((rz - smoothElbR.z) * k - velElbR.z * d) * safeDt;
+    smoothElbR.x += velElbR.x * safeDt;
+    smoothElbR.y += velElbR.y * safeDt;
+    smoothElbR.z += velElbR.z * safeDt;
+
+    left.elbowPivot.rotation.set(smoothElbL.x, smoothElbL.y, smoothElbL.z);
+    right.elbowPivot.rotation.set(smoothElbR.x, smoothElbR.y, smoothElbR.z);
+  };
+
+  const applySplayOrGripFingers = (
+    hand: typeof left,
+    isLeftHand: boolean,
+    curl01: number,
+    splaySpread: number,
+  ) => {
+    const sgn = isLeftHand ? 1 : -1;
+    const mcp = THREE.MathUtils.lerp(-0.04, 0.44, curl01);
+    const pip = THREE.MathUtils.lerp(0.08, 0.88, curl01);
+    const dip = THREE.MathUtils.lerp(0.04, 0.64, curl01);
+
+    hand.index.mcp.rotation.set(mcp, 0.14 * splaySpread * sgn, 0);
+    hand.index.pip.rotation.x = pip;
+    hand.index.dip.rotation.x = dip;
+    hand.middle.mcp.rotation.set(mcp - 0.02, 0.04 * splaySpread * sgn, 0);
+    hand.middle.pip.rotation.x = pip + 0.03;
+    hand.middle.dip.rotation.x = dip;
+    hand.ring.mcp.rotation.set(mcp + 0.03, -0.05 * splaySpread * sgn, 0);
+    hand.ring.pip.rotation.x = pip + 0.05;
+    hand.ring.dip.rotation.x = dip;
+    hand.pinky.mcp.rotation.set(mcp + 0.06, -0.14 * splaySpread * sgn, 0);
+    hand.pinky.pip.rotation.x = pip + 0.07;
+    hand.pinky.dip.rotation.x = dip;
+    hand.thumbBase.rotation.set(
+      THREE.MathUtils.lerp(0.04, 0.22, curl01),
+      -0.34 * splaySpread * sgn,
+      0.16 * sgn,
+    );
+    hand.thumb.mcp.rotation.x = THREE.MathUtils.lerp(0.06, 0.24, curl01);
+    hand.thumb.pip.rotation.x = THREE.MathUtils.lerp(0.04, 0.18, curl01);
+  };
+
   const rig: RealisticHandsRig = {
     root,
     rightHandGroup: rightHandPivot,
@@ -1855,6 +2044,10 @@ export function buildRealisticHands(
       leftHandPivot.quaternion.copy(LEFT_STANCE_POSES[stance].quat);
       const lElb = LEFT_ELBOW_STANCES[stance];
       const rElb = RIGHT_ELBOW_STANCES[stance];
+      smoothElbL.set(lElb[0], lElb[1], lElb[2]);
+      smoothElbR.set(rElb[0], rElb[1], rElb[2]);
+      velElbL.set(0, 0, 0);
+      velElbR.set(0, 0, 0);
       left.elbowPivot.rotation.set(lElb[0], lElb[1], lElb[2]);
       right.elbowPivot.rotation.set(rElb[0], rElb[1], rElb[2]);
       // Dedicated Katana glove-only mode: hide arms, sleeves & elbows completely so ONLY the gleaming
@@ -1888,18 +2081,48 @@ export function buildRealisticHands(
       outQuat.copy(DRINK_HAND_POSES[phase].quat);
     },
     setLeftElbowPose(rx: number, ry: number, rz: number) {
+      smoothElbL.set(rx, ry, rz);
       left.elbowPivot.rotation.set(rx, ry, rz);
     },
-    resetLeftElbowPose() {
+    resetLeftElbowPose(dt?: number) {
       const lElb = LEFT_ELBOW_STANCES[currentStance];
-      left.elbowPivot.rotation.set(lElb[0], lElb[1], lElb[2]);
+      if (dt !== undefined) {
+        const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
+        const omega = 14;
+        const k = omega * omega;
+        const d = 2 * 0.9 * omega;
+        velElbL.x += ((lElb[0] - smoothElbL.x) * k - velElbL.x * d) * safeDt;
+        velElbL.y += ((lElb[1] - smoothElbL.y) * k - velElbL.y * d) * safeDt;
+        velElbL.z += ((lElb[2] - smoothElbL.z) * k - velElbL.z * d) * safeDt;
+        smoothElbL.addScaledVector(velElbL, safeDt);
+        left.elbowPivot.rotation.set(smoothElbL.x, smoothElbL.y, smoothElbL.z);
+      } else {
+        smoothElbL.set(lElb[0], lElb[1], lElb[2]);
+        velElbL.set(0, 0, 0);
+        left.elbowPivot.rotation.set(lElb[0], lElb[1], lElb[2]);
+      }
     },
     setRightElbowPose(rx: number, ry: number, rz: number) {
+      smoothElbR.set(rx, ry, rz);
       right.elbowPivot.rotation.set(rx, ry, rz);
     },
-    resetRightElbowPose() {
+    resetRightElbowPose(dt?: number) {
       const rElb = RIGHT_ELBOW_STANCES[currentStance];
-      right.elbowPivot.rotation.set(rElb[0], rElb[1], rElb[2]);
+      if (dt !== undefined) {
+        const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
+        const omega = 14;
+        const k = omega * omega;
+        const d = 2 * 0.9 * omega;
+        velElbR.x += ((rElb[0] - smoothElbR.x) * k - velElbR.x * d) * safeDt;
+        velElbR.y += ((rElb[1] - smoothElbR.y) * k - velElbR.y * d) * safeDt;
+        velElbR.z += ((rElb[2] - smoothElbR.z) * k - velElbR.z * d) * safeDt;
+        smoothElbR.addScaledVector(velElbR, safeDt);
+        right.elbowPivot.rotation.set(smoothElbR.x, smoothElbR.y, smoothElbR.z);
+      } else {
+        smoothElbR.set(rElb[0], rElb[1], rElb[2]);
+        velElbR.set(0, 0, 0);
+        right.elbowPivot.rotation.set(rElb[0], rElb[1], rElb[2]);
+      }
     },
     setTriggerFingerCurl(pull: number) {
       const rIdx = getRightIdxBase();
@@ -2456,131 +2679,513 @@ export function buildRealisticHands(
     },
     setWallParkourPose(input: WallParkourPoseInput) {
       const b = THREE.MathUtils.clamp(input.blend, 0, 1);
-      if (b <= 0.002 || input.mode === 'none' || input.wallSide === 0) return;
+      if (b <= 0.002 || input.mode === 'none') return;
 
       const isSlide = input.mode === 'wallSlide';
+      const isRunUp = input.mode === 'wallRunUp';
       const side = input.wallSide; // -1 = left wall, +1 = right wall
       const pulse = THREE.MathUtils.clamp(input.contactPulse, 0, 1);
       const slapCycle = Math.sin(input.stridePhase);
+      const slapCos = Math.cos(input.stridePhase);
       const slapWave = Math.max(0, slapCycle);
       const brakeShake = isSlide
-        ? Math.sin(input.elapsed * 28.0) * 0.0035 * (0.35 + input.slideSpeed01 * 0.65)
+        ? Math.sin(input.elapsed * 28.0) * 0.0032 * (0.35 + input.slideSpeed01 * 0.65)
         : 0;
-
-      // Helper: splay/flatten a hand's 4 fingers + thumb onto/toward the wall
-      const applyWallSplayHand = (
-        hand: typeof left,
-        isLeftHand: boolean,
-        pressAmount: number,
-        splaySpread: number,
-      ) => {
-        const mcp = THREE.MathUtils.lerp(0.55, -0.06, pressAmount);
-        const pip = THREE.MathUtils.lerp(0.62, 0.08, pressAmount);
-        const dip = THREE.MathUtils.lerp(0.36, 0.04, pressAmount);
-        const sgn = isLeftHand ? 1 : -1;
-
-        hand.index.mcp.rotation.set(mcp, 0.16 * splaySpread * sgn, 0);
-        hand.index.pip.rotation.x = pip;
-        hand.index.dip.rotation.x = dip;
-        hand.middle.mcp.rotation.set(mcp - 0.02, 0.05 * splaySpread * sgn, 0);
-        hand.middle.pip.rotation.x = pip;
-        hand.middle.dip.rotation.x = dip;
-        hand.ring.mcp.rotation.set(mcp, -0.06 * splaySpread * sgn, 0);
-        hand.ring.pip.rotation.x = pip + 0.02;
-        hand.ring.dip.rotation.x = dip;
-        hand.pinky.mcp.rotation.set(mcp + 0.04, -0.17 * splaySpread * sgn, 0);
-        hand.pinky.pip.rotation.x = pip + 0.04;
-        hand.pinky.dip.rotation.x = dip;
-        hand.thumbBase.rotation.set(
-          0.14 - pressAmount * 0.12,
-          -0.38 * splaySpread * sgn,
-          0.18 * pressAmount * sgn,
-        );
-        hand.thumb.mcp.rotation.x = 0.08;
-        hand.thumb.pip.rotation.x = 0.05;
-      };
-
-      // Precomputed anatomically verified palm-on-wall quaternions
-      // Left palm flat against LEFT wall (-X), fingers UP-FORWARD, thumb FORWARD
-      const leftWallPalmQuat = computeBasisQuat(
-        new THREE.Vector3(-0.08, 0.84, -0.53),
-        new THREE.Vector3(0.06, 0.53, 0.85),
-      );
-      // Right palm flat against RIGHT wall (+X), fingers UP-FORWARD, thumb FORWARD
-      const rightWallPalmQuat = computeBasisQuat(
-        new THREE.Vector3(0.08, 0.84, -0.53),
-        new THREE.Vector3(-0.06, 0.53, -0.85),
-      );
 
       // ---------------------------------------------------------------------
       // UNARMED:
-      //  - Wall-run: hands barely peek at bottom peripheral edges ("just a bit
-      //    in frame — a hint of them working, not a full arms showcase")
-      //  - Wall-slide: ONE ARM HOLDS ON TO THE WALL for stability (palm/fingers
-      //    pressed flat to the wall braking the slide, body hangs off it)
+      //  - Wall-run / run-up: coordinated antiphase arm pump peeking slightly
+      //    at the lower peripheral edges ("just a bit in frame"), elbows locked
+      //    into smooth alternating TANDEM rhythm.
+      //  - Wall-slide: ONE ARM HOLDS THE WALL FLUSH (no hover/clip) while
+      //    the opposite counterweight elbow & forearm mirror smoothly in tandem.
       // ---------------------------------------------------------------------
       if (currentStance === 'unarmed') {
         const lRest = LEFT_STANCE_POSES.unarmed;
         const rRest = RIGHT_STANCE_POSES.unarmed;
+        const lElbBase = LEFT_ELBOW_STANCES.unarmed;
+        const rElbBase = RIGHT_ELBOW_STANCES.unarmed;
 
         if (!isSlide) {
-          // Subtle peripheral hint of pumping & skimming
           const lIsWall = side === -1;
           const rIsWall = side === 1;
-          const lHintPos = lIsWall
-            ? new THREE.Vector3(-0.235, -0.155 + slapWave * 0.025, -0.085 - slapCycle * 0.028)
-            : new THREE.Vector3(-0.245, -0.225 - slapCycle * 0.014, 0.015);
-          const rHintPos = rIsWall
-            ? new THREE.Vector3(0.185, -0.155 + slapWave * 0.025, -0.085 - slapCycle * 0.028)
-            : new THREE.Vector3(0.165, -0.225 + slapCycle * 0.014, 0.015);
+          const phaseAmp = isRunUp ? 1.35 : 1.0;
 
-          leftHandPivot.position.lerpVectors(lRest.pos, lHintPos, b);
-          rightHandPivot.position.lerpVectors(rRest.pos, rHintPos, b);
+          if (isRunUp) {
+            _pkPosA.set(-0.215, -0.135 + slapCycle * 0.042, -0.145 - slapCos * 0.032);
+            _pkPosB.set(0.195, -0.135 - slapCycle * 0.042, -0.145 + slapCos * 0.032);
+          } else {
+            if (lIsWall) {
+              _pkPosA.set(-0.235, -0.155 + slapWave * 0.025, -0.085 - slapCycle * 0.028);
+            } else {
+              _pkPosA.set(-0.245, -0.220 - slapCycle * 0.018, 0.010 + slapCos * 0.015);
+            }
+            if (rIsWall) {
+              _pkPosB.set(0.185, -0.155 + slapWave * 0.025, -0.085 - slapCycle * 0.028);
+            } else {
+              _pkPosB.set(0.165, -0.220 + slapCycle * 0.018, 0.010 - slapCos * 0.015);
+            }
+          }
 
-          if (lIsWall) {
-            leftHandPivot.quaternion.slerpQuaternions(lRest.quat, leftWallPalmQuat, b * 0.55);
-            applyWallSplayHand(left, true, (0.45 + 0.35 * slapWave + pulse * 0.2) * b, 0.72);
+          leftHandPivot.position.lerpVectors(lRest.pos, _pkPosA, b);
+          rightHandPivot.position.lerpVectors(rRest.pos, _pkPosB, b);
+
+          if (lIsWall || isRunUp) {
+            leftHandPivot.quaternion.slerpQuaternions(lRest.quat, _leftWallPalmQuat, b * 0.55);
+            applySplayOrGripFingers(left, true, 1 - (0.48 + 0.34 * slapWave + pulse * 0.18) * b, 0.72);
           } else {
-            applyWallSplayHand(left, true, 0.25 * b, 0.35);
+            applySplayOrGripFingers(left, true, 0.65 - 0.25 * b, 0.35);
           }
-          if (rIsWall) {
-            rightHandPivot.quaternion.slerpQuaternions(rRest.quat, rightWallPalmQuat, b * 0.55);
-            applyWallSplayHand(right, false, (0.45 + 0.35 * slapWave + pulse * 0.2) * b, 0.72);
+          if (rIsWall || isRunUp) {
+            rightHandPivot.quaternion.slerpQuaternions(rRest.quat, _rightWallPalmQuat, b * 0.55);
+            applySplayOrGripFingers(right, false, 1 - (0.48 + 0.34 * slapWave + pulse * 0.18) * b, 0.72);
           } else {
-            applyWallSplayHand(right, false, 0.25 * b, 0.35);
+            applySplayOrGripFingers(right, false, 0.65 - 0.25 * b, 0.35);
           }
+
+          // ELBOW TANDEM LAW: Mirrored antiphase elbow drive so left & right move as one athlete
+          const tandemL = slapCycle * 0.16 * phaseAmp * b;
+          const tandemR = -slapCycle * 0.16 * phaseAmp * b;
+          const wallAssistL = lIsWall ? -0.12 * b : 0.06 * b;
+          const wallAssistR = rIsWall ? 0.12 * b : -0.06 * b;
+          driveTandemElbows(
+            lElbBase[0] + wallAssistL + tandemL,
+            lElbBase[1] - (0.08 + 0.08 * slapCos) * b,
+            lElbBase[2] + (lIsWall ? 0.14 : -0.06) * b,
+            rElbBase[0] + wallAssistR + tandemR,
+            rElbBase[1] - (0.08 - 0.08 * slapCos) * b,
+            rElbBase[2] + (rIsWall ? -0.14 : 0.06) * b,
+            input.dt,
+            20,
+          );
           return;
         }
 
-        // UNARMED WALL SLIDE: Wall-side arm reaches up/out and holds the wall cleanly!
+        // UNARMED WALL SLIDE: Wall-side arm reaches flush against exact wall distance!
+        const lateralTarget = THREE.MathUtils.clamp(
+          (input.wallSurfaceDistM ?? 0.44) - 0.065,
+          0.26,
+          0.44,
+        );
         if (side === -1) {
-          const holdPos = new THREE.Vector3(-0.265, -0.018 + brakeShake, -0.215);
-          const dropPos = new THREE.Vector3(0.195, -0.285, 0.075);
-          leftHandPivot.position.lerpVectors(lRest.pos, holdPos, b);
-          leftHandPivot.quaternion.slerpQuaternions(lRest.quat, leftWallPalmQuat, b);
-          rightHandPivot.position.lerpVectors(rRest.pos, dropPos, b);
-          left.elbowPivot.rotation.set(-0.12 * b, -0.14 * b, 0.14 * b);
-          applyWallSplayHand(left, true, 0.96 * b, 1.0);
-          applyWallSplayHand(right, false, 0.18 * b, 0.25);
+          _pkPosA.set(-lateralTarget, -0.016 + brakeShake, -0.225);
+          _pkPosB.set(0.195, -0.280, 0.065);
+          leftHandPivot.position.lerpVectors(lRest.pos, _pkPosA, b);
+          leftHandPivot.quaternion.slerpQuaternions(lRest.quat, _leftWallPalmQuat, b);
+          rightHandPivot.position.lerpVectors(rRest.pos, _pkPosB, b);
+
+          driveTandemElbows(
+            -0.14 * b,
+            -0.18 * b,
+            0.18 * b,
+            0.16 * b,
+            -0.10 * b,
+            0.10 * b,
+            input.dt,
+            18,
+          );
+          applySplayOrGripFingers(left, true, 0.04, 1.0); // splayed flat pressing wall
+          applySplayOrGripFingers(right, false, 0.55, 0.35);
         } else {
-          const holdPos = new THREE.Vector3(0.195, -0.018 + brakeShake, -0.215);
-          const dropPos = new THREE.Vector3(-0.265, -0.285, 0.075);
-          rightHandPivot.position.lerpVectors(rRest.pos, holdPos, b);
-          rightHandPivot.quaternion.slerpQuaternions(rRest.quat, rightWallPalmQuat, b);
-          leftHandPivot.position.lerpVectors(lRest.pos, dropPos, b);
-          right.elbowPivot.rotation.set(0.10 * b, -0.12 * b, -0.14 * b);
-          applyWallSplayHand(right, false, 0.96 * b, 1.0);
-          applyWallSplayHand(left, true, 0.18 * b, 0.25);
+          _pkPosA.set(lateralTarget - 0.04, -0.016 + brakeShake, -0.225);
+          _pkPosB.set(-0.255, -0.280, 0.065);
+          rightHandPivot.position.lerpVectors(rRest.pos, _pkPosA, b);
+          rightHandPivot.quaternion.slerpQuaternions(rRest.quat, _rightWallPalmQuat, b);
+          leftHandPivot.position.lerpVectors(lRest.pos, _pkPosB, b);
+
+          driveTandemElbows(
+            -0.16 * b,
+            -0.10 * b,
+            -0.10 * b,
+            0.14 * b,
+            -0.18 * b,
+            -0.18 * b,
+            input.dt,
+            18,
+          );
+          applySplayOrGripFingers(right, false, 0.04, 1.0);
+          applySplayOrGripFingers(left, true, 0.55, 0.35);
         }
         return;
       }
 
       // ---------------------------------------------------------------------
       // ARMED STANCES (pistol, smg, shotgun, sword, flashlight):
-      // Keep both hands firmly on the weapon at all times during wall-run &
-      // wall-slide — only unarmed hands break away to skim/brace the wall.
+      // Keep both hands firmly gripping the weapon, while driving subtle
+      // coordinated tandem elbow suspension synced to wall steps.
       // ---------------------------------------------------------------------
-      return;
+      const lElbBase = LEFT_ELBOW_STANCES[currentStance];
+      const rElbBase = RIGHT_ELBOW_STANCES[currentStance];
+      const stepSusp = slapCycle * 0.055 * b * (isSlide ? 0.3 : 1.0);
+      driveTandemElbows(
+        lElbBase[0] + stepSusp,
+        lElbBase[1] - 0.03 * b,
+        lElbBase[2] + stepSusp * 0.4,
+        rElbBase[0] - stepSusp,
+        rElbBase[1] - 0.03 * b,
+        rElbBase[2] + stepSusp * 0.4,
+        input.dt,
+        18,
+      );
+    },
+    setLedgeGrabPose(input: LedgeGrabPoseInput) {
+      const b = THREE.MathUtils.clamp(input.blend, 0, 1);
+      if (b <= 0.002) return;
+
+      const lRest = LEFT_STANCE_POSES.unarmed;
+      const rRest = RIGHT_STANCE_POSES.unarmed;
+      const lElbBase = LEFT_ELBOW_STANCES.unarmed;
+      const rElbBase = RIGHT_ELBOW_STANCES.unarmed;
+      const depthZ = -THREE.MathUtils.clamp((input.surfaceDepthM ?? 0.42) - 0.022, 0.27, 0.44);
+      // Plant hands slightly higher right on top of the horizontal platform lip!
+      const lipY = THREE.MathUtils.clamp((input.ledgeOffsetY ?? -0.06) + 0.065, -0.10, 0.09);
+
+      const swayX = Math.sin(input.elapsed * 2.1) * 0.0024;
+      const swayY = Math.cos(input.elapsed * 2.9) * 0.0030;
+
+      let gripCurlL = 0.94;
+      let gripCurlR = 0.94;
+      let splayL = 0.55;
+      let splayR = 0.55;
+      let elbLx = -0.32;
+      let elbLy = 0.16;
+      let elbLz = 0.04;
+      let elbRx = -0.32;
+      let elbRy = -0.16;
+      let elbRz = -0.04;
+
+      if (input.leftTargetPos && input.leftTargetQuat && input.rightTargetPos && input.rightTargetQuat) {
+        const u = input.phase === 'hang' ? 0 : THREE.MathUtils.clamp(input.climbProgress01, 0, 1);
+        _pkPosA.copy(input.leftTargetPos);
+        _pkPosB.copy(input.rightTargetPos);
+        _pkQuatA.copy(input.leftTargetQuat);
+        _pkQuatB.copy(input.rightTargetQuat);
+
+        // World-locked basis has +X = LEFT, +Y = UP, +Z = INTO_LEDGE for BOTH hands:
+        // rx < 0 aims upper arm DOWN below ledge; rx > 0 aims upper arm UP toward shoulder above ledge.
+        // ry > 0 aims left upper arm inward right toward chest; ry < 0 aims right upper arm inward left.
+        if (input.phase === 'hang') {
+          gripCurlL = 0.92;
+          gripCurlR = 0.92;
+          splayL = 0.35;
+          splayR = 0.35;
+          const breathElb = Math.sin(input.elapsed * 2.4) * 0.018;
+          elbLx = -0.44 - breathElb;
+          elbRx = -0.44 + breathElb;
+          elbLy = 0.18;
+          elbRy = -0.18;
+          elbLz = 0.06;
+          elbRz = -0.06;
+        } else if (u < 0.24) {
+          // REACH & WRAP EDGE
+          const t = THREE.MathUtils.smoothstep(u, 0, 0.24);
+          gripCurlL = THREE.MathUtils.lerp(0.18, 0.94, t);
+          gripCurlR = THREE.MathUtils.lerp(0.18, 0.94, t);
+          splayL = THREE.MathUtils.lerp(0.92, 0.28, t);
+          splayR = THREE.MathUtils.lerp(0.92, 0.28, t);
+          elbLx = THREE.MathUtils.lerp(-0.44, -0.34, t);
+          elbRx = THREE.MathUtils.lerp(-0.44, -0.34, t);
+          elbLy = THREE.MathUtils.lerp(0.18, 0.26, t);
+          elbRy = THREE.MathUtils.lerp(-0.18, -0.26, t);
+          elbLz = 0.08;
+          elbRz = -0.08;
+        } else if (u < 0.50) {
+          // LOAD & PULL ROW: elbows flex & chest rises above ledge
+          const t = THREE.MathUtils.smoothstep(u, 0.24, 0.50);
+          gripCurlL = THREE.MathUtils.lerp(0.94, 0.42, THREE.MathUtils.smoothstep(u, 0.40, 0.50));
+          gripCurlR = THREE.MathUtils.lerp(0.94, 0.42, THREE.MathUtils.smoothstep(u, 0.40, 0.50));
+          splayL = THREE.MathUtils.lerp(0.28, 0.72, THREE.MathUtils.smoothstep(u, 0.40, 0.50));
+          splayR = THREE.MathUtils.lerp(0.28, 0.72, THREE.MathUtils.smoothstep(u, 0.40, 0.50));
+          elbLx = THREE.MathUtils.lerp(-0.34, 0.38, t);
+          elbRx = THREE.MathUtils.lerp(-0.34, 0.38, t);
+          elbLy = THREE.MathUtils.lerp(0.26, 0.32, t);
+          elbRy = THREE.MathUtils.lerp(-0.26, -0.32, t);
+          elbLz = THREE.MathUtils.lerp(0.08, 0.14, t);
+          elbRz = THREE.MathUtils.lerp(-0.08, -0.14, t);
+        } else if (u < 0.80) {
+          // MANTLE: both palms plant FLAT, elbows press down & lock out as chest comes over!
+          const t = THREE.MathUtils.smoothstep(u, 0.50, 0.80);
+          gripCurlL = 0.04;
+          gripCurlR = 0.04;
+          splayL = 0.78;
+          splayR = 0.78;
+          elbLx = THREE.MathUtils.lerp(0.38, 0.62, t);
+          elbRx = THREE.MathUtils.lerp(0.38, 0.62, t);
+          elbLy = THREE.MathUtils.lerp(0.32, 0.16, t);
+          elbRy = THREE.MathUtils.lerp(-0.32, -0.16, t);
+          elbLz = THREE.MathUtils.lerp(0.14, 0.04, t);
+          elbRz = THREE.MathUtils.lerp(-0.14, -0.04, t);
+        } else {
+          // PUSH OFF & STAND UP
+          const t = THREE.MathUtils.smoothstep(u, 0.80, 1.0);
+          _pkPosA.lerp(lRest.pos, t);
+          _pkPosB.lerp(rRest.pos, t);
+          _pkQuatA.slerp(lRest.quat, t);
+          _pkQuatB.slerp(rRest.quat, t);
+          gripCurlL = THREE.MathUtils.lerp(0.06, 0.42, t);
+          gripCurlR = THREE.MathUtils.lerp(0.06, 0.42, t);
+          splayL = THREE.MathUtils.lerp(0.75, 0.45, t);
+          splayR = THREE.MathUtils.lerp(0.75, 0.45, t);
+          elbLx = THREE.MathUtils.lerp(0.62, lElbBase[0], t);
+          elbRx = THREE.MathUtils.lerp(0.62, rElbBase[0], t);
+          elbLy = THREE.MathUtils.lerp(0.16, lElbBase[1], t);
+          elbRy = THREE.MathUtils.lerp(-0.16, rElbBase[1], t);
+          elbLz = THREE.MathUtils.lerp(0.04, lElbBase[2], t);
+          elbRz = THREE.MathUtils.lerp(-0.04, rElbBase[2], t);
+        }
+
+        if (input.leftGripCurl !== undefined) gripCurlL = input.leftGripCurl;
+        if (input.rightGripCurl !== undefined) gripCurlR = input.rightGripCurl;
+        if (input.leftSplay !== undefined) splayL = input.leftSplay;
+        if (input.rightSplay !== undefined) splayR = input.rightSplay;
+      } else if (input.phase === 'hang') {
+        // Phase 0: Both hands firmly plant & grip onto the top edge of the surface
+        _pkPosA.set(-0.175 + swayX, lipY + swayY, depthZ);
+        _pkPosB.set(0.175 + swayX, lipY + swayY, depthZ);
+        _pkQuatA.copy(_leftLedgeQuat);
+        _pkQuatB.copy(_rightLedgeQuat);
+        gripCurlL = 0.94;
+        gripCurlR = 0.94;
+        const breathElb = Math.sin(input.elapsed * 2.4) * 0.020;
+        elbLx = -0.32 - breathElb;
+        elbRx = 0.32 + breathElb;
+        elbLy = -0.24 - breathElb * 0.4;
+        elbRy = -0.24 - breathElb * 0.4;
+      } else {
+        const u = THREE.MathUtils.clamp(input.climbProgress01, 0, 1);
+        const uL = THREE.MathUtils.clamp((u - 0.035) / 0.965, 0, 1);
+        const uR = THREE.MathUtils.clamp(u / 0.965, 0, 1);
+
+        const solveMantleArm = (
+          armU: number,
+          isLeft: boolean,
+          outPos: THREE.Vector3,
+          outQuat: THREE.Quaternion,
+        ) => {
+          const sideX = isLeft ? -0.175 : 0.175;
+          const restPos = isLeft ? lRest.pos : rRest.pos;
+          const restQuat = isLeft ? lRest.quat : rRest.quat;
+          const topQuat = isLeft ? _leftLedgeQuat : _rightLedgeQuat;
+          const hoistQuat = isLeft ? _leftElbowHoistQuat : _rightElbowHoistQuat;
+          const pushQuat = isLeft ? _leftPushQuat : _rightPushQuat;
+
+          if (armU < 0.24) {
+            const t = THREE.MathUtils.smoothstep(armU, 0, 0.24);
+            outPos.set(
+              sideX + (isLeft ? -0.012 : 0.012) * t,
+              THREE.MathUtils.lerp(lipY, lipY - 0.045, t),
+              THREE.MathUtils.lerp(depthZ, depthZ - 0.035, t),
+            );
+            outQuat.copy(topQuat).slerp(hoistQuat, t * 0.25);
+            return 0.95;
+          }
+          if (armU < 0.72) {
+            const t = THREE.MathUtils.smoothstep(armU, 0.24, 0.72);
+            const hoistArc = Math.sin(t * Math.PI);
+            outPos.set(
+              sideX + (isLeft ? -0.028 : 0.028) * hoistArc,
+              THREE.MathUtils.lerp(lipY - 0.045, -0.22, t) + hoistArc * 0.025,
+              THREE.MathUtils.lerp(depthZ - 0.035, -0.24, t),
+            );
+            if (t < 0.58) {
+              const s1 = t / 0.58;
+              outQuat.copy(topQuat).slerp(hoistQuat, 0.25 + s1 * 0.75);
+            } else {
+              const s2 = (t - 0.58) / 0.42;
+              outQuat.copy(hoistQuat).slerp(pushQuat, s2);
+            }
+            return THREE.MathUtils.lerp(0.92, 0.12, t);
+          }
+          const t = THREE.MathUtils.smoothstep(armU, 0.72, 1.0);
+          outPos.set(sideX, -0.22, -0.24).lerp(restPos, t);
+          outQuat.copy(pushQuat).slerp(restQuat, t);
+          return THREE.MathUtils.lerp(0.12, 0.42, t);
+        };
+
+        gripCurlL = solveMantleArm(uL, true, _pkPosA, _pkQuatA);
+        gripCurlR = solveMantleArm(uR, false, _pkPosB, _pkQuatB);
+
+        if (u < 0.24) {
+          const t = THREE.MathUtils.smoothstep(u, 0, 0.24);
+          elbLx = THREE.MathUtils.lerp(-0.32, -0.46, t);
+          elbRx = THREE.MathUtils.lerp(0.32, 0.46, t);
+          elbLy = THREE.MathUtils.lerp(-0.24, -0.34, t);
+          elbRy = THREE.MathUtils.lerp(-0.24, -0.34, t);
+          elbLz = THREE.MathUtils.lerp(0.10, 0.20, t);
+          elbRz = THREE.MathUtils.lerp(-0.10, -0.20, t);
+        } else if (u < 0.72) {
+          const t = THREE.MathUtils.smoothstep(u, 0.24, 0.72);
+          const hoistPeak = Math.sin(t * Math.PI);
+          elbLx = THREE.MathUtils.lerp(-0.46, -0.38, t) - hoistPeak * 0.16;
+          elbRx = THREE.MathUtils.lerp(0.46, 0.38, t) + hoistPeak * 0.16;
+          elbLy = THREE.MathUtils.lerp(-0.34, -0.38, t) - hoistPeak * 0.14;
+          elbRy = THREE.MathUtils.lerp(-0.34, -0.38, t) - hoistPeak * 0.14;
+          elbLz = THREE.MathUtils.lerp(0.20, 0.24, t) + hoistPeak * 0.08;
+          elbRz = THREE.MathUtils.lerp(-0.20, -0.24, t) - hoistPeak * 0.08;
+        } else {
+          const t = THREE.MathUtils.smoothstep(u, 0.72, 1.0);
+          elbLx = THREE.MathUtils.lerp(-0.38, lElbBase[0], t);
+          elbRx = THREE.MathUtils.lerp(0.38, rElbBase[0], t);
+          elbLy = THREE.MathUtils.lerp(-0.38, lElbBase[1], t);
+          elbRy = THREE.MathUtils.lerp(-0.38, rElbBase[1], t);
+          elbLz = THREE.MathUtils.lerp(0.24, lElbBase[2], t);
+          elbRz = THREE.MathUtils.lerp(-0.24, rElbBase[2], t);
+        }
+      }
+
+      leftHandPivot.position.lerpVectors(lRest.pos, _pkPosA, b);
+      rightHandPivot.position.lerpVectors(rRest.pos, _pkPosB, b);
+      leftHandPivot.quaternion.slerpQuaternions(lRest.quat, _pkQuatA, b);
+      rightHandPivot.quaternion.slerpQuaternions(rRest.quat, _pkQuatB, b);
+
+      driveTandemElbows(
+        elbLx * b,
+        elbLy * b,
+        elbLz * b,
+        elbRx * b,
+        elbRy * b,
+        elbRz * b,
+        input.dt ?? 0.016,
+        16,
+      );
+
+      applySplayOrGripFingers(left, true, gripCurlL, splayL);
+      applySplayOrGripFingers(right, false, gripCurlR, splayR);
+    },
+    setArmClimbPose(input: ArmClimbPoseInput) {
+      const b = THREE.MathUtils.clamp(input.blend, 0, 1);
+      if (b <= 0.002) return;
+
+      const lRest = LEFT_STANCE_POSES.unarmed;
+      const rRest = RIGHT_STANCE_POSES.unarmed;
+      const wallZ = -THREE.MathUtils.clamp((input.surfaceDepthM ?? 0.42) - 0.036, 0.27, 0.45);
+
+      const twoPi = Math.PI * 2;
+      const uL = (((input.climbPhase / twoPi) % 1) + 1) % 1;
+      const uR = (uL + 0.5) % 1;
+
+      const evalSmoothClimbArm = (
+        u: number,
+        isLeft: boolean,
+        outPos: THREE.Vector3,
+        outQuat: THREE.Quaternion,
+      ): { pullWeight: number; gripCurl: number } => {
+        const sideX = isLeft ? -0.185 : 0.185;
+        const lowY = -0.225;
+        const highY = 0.145;
+        const pullQuat = isLeft ? _leftClimbQuat : _rightClimbQuat;
+        const reachQuat = isLeft ? _leftClimbReachQuat : _rightClimbReachQuat;
+
+        const isReach = u < 0.42;
+        const segT = isReach ? u / 0.42 : (u - 0.42) / 0.58;
+        const ease = segT * segT * segT * (segT * (segT * 6 - 15) + 10);
+
+        if (isReach) {
+          const arcOut = Math.sin(segT * Math.PI);
+          outPos.set(
+            sideX + (isLeft ? -0.022 : 0.022) * arcOut,
+            THREE.MathUtils.lerp(lowY, highY, ease),
+            wallZ + arcOut * 0.072,
+          );
+          outQuat.copy(pullQuat).slerp(reachQuat, arcOut * 0.78);
+          const curl = THREE.MathUtils.lerp(0.68, 0.36, arcOut) + THREE.MathUtils.smoothstep(segT, 0.72, 1.0) * 0.52;
+          const pullW = THREE.MathUtils.smoothstep(segT, 0.76, 1.0) * 0.55;
+          return { pullWeight: pullW, gripCurl: curl };
+        }
+
+        const pullCurve = Math.sin(segT * Math.PI);
+        outPos.set(
+          sideX + (isLeft ? 0.008 : -0.008) * pullCurve,
+          THREE.MathUtils.lerp(highY, lowY, ease),
+          wallZ,
+        );
+        outQuat.copy(pullQuat);
+        const pullW = 0.55 + Math.sin(Math.min(1, segT * 1.45) * Math.PI * 0.5) * 0.45 - THREE.MathUtils.smoothstep(segT, 0.80, 1.0) * 0.45;
+        const curl = THREE.MathUtils.lerp(0.92, 0.70, segT);
+        return { pullWeight: pullW, gripCurl: curl };
+      };
+
+      const lClimb = evalSmoothClimbArm(uL, true, _pkPosA, _pkQuatA);
+      const rClimb = evalSmoothClimbArm(uR, false, _pkPosB, _pkQuatB);
+
+      const hasWorldTargets = Boolean(
+        input.leftTargetPos &&
+          input.leftTargetQuat &&
+          input.rightTargetPos &&
+          input.rightTargetQuat,
+      );
+      if (hasWorldTargets) {
+        _pkPosA.copy(input.leftTargetPos!);
+        _pkPosB.copy(input.rightTargetPos!);
+        _pkQuatA.copy(input.leftTargetQuat!);
+        _pkQuatB.copy(input.rightTargetQuat!);
+      }
+
+      leftHandPivot.position.lerpVectors(lRest.pos, _pkPosA, b);
+      rightHandPivot.position.lerpVectors(rRest.pos, _pkPosB, b);
+      leftHandPivot.quaternion.slerpQuaternions(lRest.quat, _pkQuatA, b);
+      rightHandPivot.quaternion.slerpQuaternions(rRest.quat, _pkQuatB, b);
+
+      const pullLoadL = input.leftPullLoad ?? lClimb.pullWeight;
+      const pullLoadR = input.rightPullLoad ?? rClimb.pullWeight;
+
+      if (hasWorldTargets) {
+        // World-locked vertical wall basis: +X = LEFT, +Y = OUTWARD toward camera, +Z = UP.
+        // +rx aims upper arm outward (+Y) toward shoulder; rowing pull deepens bend and drives back.
+        const lElbX = THREE.MathUtils.lerp(0.36, 0.90, pullLoadL);
+        const lElbY = THREE.MathUtils.lerp(0.14, 0.34, pullLoadL);
+        const lElbZ = THREE.MathUtils.lerp(0.02, 0.14, pullLoadL);
+
+        const rElbX = THREE.MathUtils.lerp(0.36, 0.90, pullLoadR);
+        const rElbY = THREE.MathUtils.lerp(-0.14, -0.34, pullLoadR);
+        const rElbZ = THREE.MathUtils.lerp(-0.02, -0.14, pullLoadR);
+
+        driveTandemElbows(
+          lElbX * b,
+          lElbY * b,
+          lElbZ * b,
+          rElbX * b,
+          rElbY * b,
+          rElbZ * b,
+          input.dt,
+          17,
+        );
+      } else {
+        const lElbX = THREE.MathUtils.lerp(-0.12, -0.40, pullLoadL);
+        const lElbY = THREE.MathUtils.lerp(-0.12, -0.34, pullLoadL);
+        const lElbZ = THREE.MathUtils.lerp(0.04, 0.20, pullLoadL);
+
+        const rElbX = THREE.MathUtils.lerp(0.12, 0.40, pullLoadR);
+        const rElbY = THREE.MathUtils.lerp(-0.12, -0.34, pullLoadR);
+        const rElbZ = THREE.MathUtils.lerp(-0.04, -0.20, pullLoadR);
+
+        driveTandemElbows(
+          lElbX * b,
+          lElbY * b,
+          lElbZ * b,
+          rElbX * b,
+          rElbY * b,
+          rElbZ * b,
+          input.dt,
+          15,
+        );
+      }
+
+      applySplayOrGripFingers(
+        left,
+        true,
+        input.leftGripCurl ?? lClimb.gripCurl,
+        input.leftSplay ?? 0.55,
+      );
+      applySplayOrGripFingers(
+        right,
+        false,
+        input.rightGripCurl ?? rClimb.gripCurl,
+        input.rightSplay ?? 0.55,
+      );
+
+      _pkPosC.set(0, 0, 0);
+      _pkQuatC.identity();
     },
     dispose() {
       for (const item of disposables) {

@@ -94,13 +94,17 @@ export default function App() {
   };
 
   const isWallRun = telemetry.parkourState === 'wallRun';
+  const isWallRunUp = telemetry.parkourState === 'wallRunUp';
   const isWallSlide = telemetry.parkourState === 'wallSlide';
+  const isLedgeHang = telemetry.parkourState === 'ledgeHang';
+  const isLedgeClimb = telemetry.parkourState === 'ledgeClimb';
+  const isArmClimb = telemetry.parkourState === 'armClimb';
   const wallPct = Math.max(
     0,
     Math.min(100, (1 - telemetry.wallRunTimer / telemetry.wallRunMaxSec) * 100),
   );
   const crossSpreadPx = Math.round(
-    5 + Math.min(14, telemetry.speedMps * 1.1) + (isWallRun ? 4 : 0),
+    5 + Math.min(14, telemetry.speedMps * 1.1) + (isWallRun || isWallRunUp ? 4 : 0),
   );
 
   return (
@@ -108,10 +112,15 @@ export default function App() {
       {/* Full-Viewport 3D WebGL Canvas */}
       <div ref={mountRef} className="absolute inset-0 w-full h-full" />
 
-      {/* Crisp Dynamic Crosshair (fades smoothly during ADS) */}
+      {/* Crisp Dynamic Crosshair (fades smoothly during ADS, Ledge Hang, or Arm Climb) */}
       <div
         className="pointer-events-none fixed inset-0 flex items-center justify-center transition-opacity duration-100"
-        style={{ opacity: Math.max(0, 1 - telemetry.adsBlend * 1.4) }}
+        style={{
+          opacity:
+            isLedgeHang || isLedgeClimb || isArmClimb
+              ? 0.22
+              : Math.max(0, 1 - telemetry.adsBlend * 1.4),
+        }}
       >
         <div className="relative w-12 h-12 flex items-center justify-center">
           <div className="w-1 h-1 bg-slate-100/90" />
@@ -145,20 +154,38 @@ export default function App() {
         </div>
       </div>
 
-      {/* Top-Center: Active Wall-Run 4-Second Meter OR Wall-Slide Power-Bounce Cue */}
-      {(isWallRun || isWallSlide) && (
+      {/* Top-Center: Active Wall-Run / Run-Up / Arm-Climb / Wall-Slide / Ledge Cue */}
+      {(isWallRun || isWallRunUp || isWallSlide || isLedgeHang || isLedgeClimb || isArmClimb) && (
         <div className="pointer-events-none fixed top-5 left-1/2 -translate-x-1/2 z-10 flex flex-col items-center gap-1.5 bg-slate-950/85 border border-slate-700/70 px-4 py-2 rounded">
           <div className="flex items-center gap-3 text-xs font-mono-hud tracking-wider uppercase">
-            <span className={isWallSlide ? 'text-amber-400 font-semibold' : 'text-sky-300 font-semibold'}>
-              {isWallSlide
-                ? 'WALL SLIDE — JUMP FOR POWER BOUNCE'
-                : `WALL RUN · ${telemetry.wallSide < 0 ? 'LEFT' : 'RIGHT'} ${(telemetry.wallMaterial ?? 'WALL').toUpperCase()}`}
+            <span
+              className={
+                isWallSlide || isLedgeHang
+                  ? 'text-amber-400 font-semibold'
+                  : isArmClimb || isWallRunUp
+                    ? 'text-cyan-300 font-semibold'
+                    : 'text-sky-300 font-semibold'
+              }
+            >
+              {isLedgeHang
+                ? 'GRIPPING LEDGE TOP · B / C TO DROP'
+                : isLedgeClimb
+                  ? 'HOISTING UP ONTO PLATFORM...'
+                  : isArmClimb
+                    ? 'ARM CLIMB · W/S CLIMB · A/D TRAVERSE · JUMP (A / SPACE) LEAP · B / C DROP'
+                    : isWallRunUp
+                      ? 'WALL RUN-UP · REACHING LEDGE · JUMP TO KICK OFF'
+                      : isWallSlide
+                        ? 'WALL SLIDE — SHOOT OR JUMP FOR POWER BOUNCE'
+                        : `WALL RUN · ${telemetry.wallSide < 0 ? 'LEFT' : 'RIGHT'} ${(telemetry.wallMaterial ?? 'WALL').toUpperCase()}`}
             </span>
-            <span className="text-slate-200">
-              {isWallRun
-                ? `${Math.max(0, telemetry.wallRunMaxSec - telemetry.wallRunTimer).toFixed(1)}s`
-                : `${telemetry.wallSlideTimer.toFixed(1)}s`}
-            </span>
+            {(isWallRun || isWallSlide) && (
+              <span className="text-slate-200">
+                {isWallRun
+                  ? `${Math.max(0, telemetry.wallRunMaxSec - telemetry.wallRunTimer).toFixed(1)}s`
+                  : `${telemetry.wallSlideTimer.toFixed(1)}s`}
+              </span>
+            )}
           </div>
           {isWallRun && (
             <div className="w-64 h-1.5 bg-slate-800 rounded-sm overflow-hidden">
@@ -272,8 +299,10 @@ export default function App() {
             <div className="font-mono-hud text-[11px] text-slate-400 leading-relaxed border-t border-slate-800 pt-1.5">
               Sprint (<span className="text-slate-200">Shift / LS Down</span>) +{' '}
               <span className="text-slate-200">Jump (Space / A)</span> + Wall ={' '}
-              <span className="text-sky-300">Wall Run (4.0s)</span>. Jump to chain,
-              or wait for <span className="text-amber-300">Wall Slide</span> →{' '}
+              <span className="text-sky-300">Wall Run (4.0s)</span>. Sprint head-on
+              at short walls to <span className="text-cyan-300">Run Up</span>, jump onto
+              cyan grip walls to <span className="text-cyan-300">Arm Climb</span>, or
+              wait for <span className="text-amber-300">Wall Slide</span> →{' '}
               <span className="text-amber-300">Jump</span> = Power Bounce. LT Aim · RT
               Fire · B/C Crouch · X/R Reload · Y/Q Swap.
             </div>

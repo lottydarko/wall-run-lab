@@ -100,15 +100,47 @@ export function buildWallRunCourseScene(
     }),
   );
 
+  const climbMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xdbeafe,
+      map: tex.climbMap,
+      normalMap: tex.climbNormal,
+      normalScale: new THREE.Vector2(1.0, 1.0),
+      roughnessMap: tex.climbRoughness,
+      roughness: 0.64,
+      metalness: 0.42,
+    }),
+  );
+
+  const climbRailMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0284c7,
+      emissiveIntensity: 0.55,
+      roughness: 0.32,
+      metalness: 0.65,
+    }),
+  );
+
+  const rungMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x94a3b8,
+      roughness: 0.36,
+      metalness: 0.85,
+    }),
+  );
+
   const hitMeshes: THREE.Object3D[] = [];
   const targetMeshes = new Map<THREE.Object3D, string>();
   const targetHitTimers = new Map<string, number>();
   const targetMaterials = new Map<string, THREE.MeshStandardMaterial>();
+  const rungTransforms: Array<{ pos: THREE.Vector3; rotY: number; len: number }> = [];
 
-  const getMat = (kind: CourseBox['materialKind']) => {
-    if (kind === 'glass') return glassMat;
-    if (kind === 'brick') return brickMat;
-    if (kind === 'steel') return steelMat;
+  const getMat = (box: CourseBox) => {
+    if (box.climbable) return climbMat;
+    if (box.materialKind === 'glass') return glassMat;
+    if (box.materialKind === 'brick') return brickMat;
+    if (box.materialKind === 'steel') return steelMat;
     return concreteMat;
   };
 
@@ -117,7 +149,7 @@ export function buildWallRunCourseScene(
     const h = box.halfExtents.y * 2;
     const d = box.halfExtents.z * 2;
     const geo = trackGeo(new THREE.BoxGeometry(w, h, d));
-    const mesh = new THREE.Mesh(geo, getMat(box.materialKind));
+    const mesh = new THREE.Mesh(geo, getMat(box));
     mesh.position.copy(box.center);
     mesh.rotation.order = 'YXZ';
     mesh.rotation.y = box.yawRad;
@@ -129,7 +161,30 @@ export function buildWallRunCourseScene(
     hitMeshes.push(mesh);
 
     // Architectural steel cap & mount-zone indicator stripe along runnable walls
-    if (box.runnable) {
+    if (box.climbable) {
+      const capGeo = trackGeo(new THREE.BoxGeometry(w + 0.16, 0.26, d + 0.16));
+      const capMesh = new THREE.Mesh(capGeo, climbRailMat);
+      capMesh.position.set(0, h * 0.5 + 0.1, 0);
+      mesh.add(capMesh);
+
+      // Generate physical 3D steel grip rungs along the broad faces of the climbable wall
+      const isXBroad = d >= w;
+      const spanLen = isXBroad ? d - 0.6 : w - 0.6;
+      const offsetFace = (isXBroad ? w : d) * 0.5 + 0.045;
+      for (let ry = -h * 0.5 + 0.75; ry <= h * 0.5 - 0.55; ry += 0.62) {
+        for (const fSign of [-1, 1]) {
+          const lx = isXBroad ? fSign * offsetFace : 0;
+          const lz = isXBroad ? 0 : fSign * offsetFace;
+          const wx = box.center.x + lx * box.cosYaw + lz * box.sinYaw;
+          const wz = box.center.z - lx * box.sinYaw + lz * box.cosYaw;
+          rungTransforms.push({
+            pos: new THREE.Vector3(wx, box.center.y + ry, wz),
+            rotY: box.yawRad + (isXBroad ? Math.PI * 0.5 : 0),
+            len: spanLen,
+          });
+        }
+      }
+    } else if (box.runnable) {
       const capGeo = trackGeo(new THREE.BoxGeometry(w + 0.14, 0.26, d + 0.14));
       const capMesh = new THREE.Mesh(capGeo, frameTrimMat);
       capMesh.position.set(0, h * 0.5 + 0.1, 0);
@@ -147,6 +202,24 @@ export function buildWallRunCourseScene(
       trim.position.set(0, h * 0.5 - 0.05, 0);
       mesh.add(trim);
     }
+  }
+
+  // Batch all climbable 3D steel rungs into a single high-FPS InstancedMesh
+  if (rungTransforms.length > 0) {
+    const rungGeo = trackGeo(new THREE.BoxGeometry(1, 0.055, 0.065));
+    const rungInst = new THREE.InstancedMesh(rungGeo, rungMat, rungTransforms.length);
+    const rDummy = new THREE.Object3D();
+    for (let i = 0; i < rungTransforms.length; i++) {
+      const rt = rungTransforms[i];
+      rDummy.position.copy(rt.pos);
+      rDummy.rotation.set(0, rt.rotY, 0);
+      rDummy.scale.set(rt.len, 1, 1);
+      rDummy.updateMatrix();
+      rungInst.setMatrixAt(i, rDummy.matrix);
+    }
+    rungInst.instanceMatrix.needsUpdate = true;
+    rungInst.computeBoundingSphere();
+    group.add(rungInst);
   }
 
   // Checkpoint beacon pillars (non-colliding edge markers with warm amber / cyan lamps)
